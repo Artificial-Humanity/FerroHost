@@ -908,6 +908,18 @@ fn validate_limits_the_length_of_labels() {
 fn validate_rejects_provenance_json_cannot_carry() {
     let limit = Duration::from_millis(MAX_JSON_SAFE_INTEGER);
     let over = limit + Duration::from_millis(1);
+    // Windows SystemTime runs out of range before the JSON safe-integer limit.
+    let observed_at_limit = UNIX_EPOCH.checked_add(limit);
+    let observed_at_over = UNIX_EPOCH.checked_add(over);
+    let decoded_over = serde_json::from_value::<Provenance>(serde_json::json!({
+        "source": "live",
+        "observed_at_ms": MAX_JSON_SAFE_INTEGER + 1,
+    }));
+    match observed_at_over {
+        Some(time) => assert_eq!(decoded_over.unwrap().observed_at, Some(time)),
+        None => assert!(decoded_over.is_err()),
+    }
+
     type Field = fn(&mut VendorCatalog) -> &mut Provenance;
     let fields: [(&str, Field); 2] = [
         ("models_source", |c| &mut c.models_source),
@@ -918,20 +930,22 @@ fn validate_rejects_provenance_json_cannot_carry() {
             invalid(|c| field(c).observed_at = Some(UNIX_EPOCH - Duration::from_millis(1))),
             CatalogError::ObservedBeforeEpoch { provenance: name }
         );
-        assert_eq!(
-            invalid(|c| field(c).observed_at = Some(UNIX_EPOCH + over)),
-            CatalogError::ObservedAtOutOfRange { provenance: name }
-        );
+        if let Some(time) = observed_at_over {
+            assert_eq!(
+                invalid(|c| field(c).observed_at = Some(time)),
+                CatalogError::ObservedAtOutOfRange { provenance: name }
+            );
+        }
         assert_eq!(
             invalid(|c| field(c).max_age = Some(over)),
             CatalogError::MaxAgeOutOfRange { provenance: name }
         );
 
-        // The limit itself is accepted.
+        // The limit is accepted for max age and any representable timestamp.
         let mut value = catalog();
         *field(&mut value) = Provenance {
             source: CatalogSource::Live,
-            observed_at: Some(UNIX_EPOCH + limit),
+            observed_at: observed_at_limit,
             max_age: Some(limit),
         };
         assert_eq!(value.validate(), Ok(()));
