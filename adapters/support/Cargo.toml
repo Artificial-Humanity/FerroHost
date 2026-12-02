@@ -1,0 +1,17 @@
+[package]
+name = "ferrohost-adapter-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Shared support for FerroHost vendor adapters"
+
+[dependencies]
+ferrohost-contracts = { path = "../../contracts" }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

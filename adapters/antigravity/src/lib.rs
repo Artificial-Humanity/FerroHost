@@ -1,0 +1,69 @@
+//! Antigravity's hosted CLI version and update policy.
+
+use std::path::Path;
+
+use ferrohost_contracts::{Doctor, VendorCliVersionProbe, valid_release_version};
+
+const AUTO_UPDATE_DISABLED: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+
+/// Version and update policy for the native `agy` CLI.
+#[derive(Debug)]
+pub struct AntigravityVersionAdapter;
+
+impl Doctor for AntigravityVersionAdapter {
+    fn vendor_id(&self) -> &'static str {
+        "antigravity"
+    }
+
+    fn cli_binary_name(&self) -> &'static str {
+        "agy"
+    }
+
+    fn auto_update_disable_env(&self) -> Option<(&'static str, &'static str)> {
+        Some(AUTO_UPDATE_DISABLED)
+    }
+
+    fn version_from_executable(&self, _executable: &Path) -> Option<String> {
+        // The native installer overwrites a plain `agy` executable. Its updater status
+        // records the last check, which does not identify the currently selected image.
+        None
+    }
+
+    fn manual_cli_version_probe(&self, executable: &Path) -> Option<VendorCliVersionProbe> {
+        (executable.file_name()? == "agy").then_some(VendorCliVersionProbe {
+            env: &[AUTO_UPDATE_DISABLED],
+            parse: valid_release_version,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_installed_image_provides_no_passive_version_evidence() {
+        let adapter = AntigravityVersionAdapter;
+        assert_eq!(
+            adapter.version_from_executable(Path::new("/home/owner/.local/bin/agy")),
+            None
+        );
+    }
+
+    #[test]
+    fn manual_probe_requires_the_native_name_and_disables_updates() {
+        let adapter = AntigravityVersionAdapter;
+        assert!(
+            adapter
+                .manual_cli_version_probe(Path::new("/usr/bin/sh"))
+                .is_none()
+        );
+        let probe = adapter
+            .manual_cli_version_probe(Path::new("/home/owner/.local/bin/agy"))
+            .unwrap();
+        assert_eq!(probe.env, &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")]);
+        assert_eq!((probe.parse)("1.5.18"), Some("1.5.18"));
+        assert_eq!((probe.parse)("agy says 1.5.18"), None);
+        assert_eq!((probe.parse)("1.5.invalid"), None);
+    }
+}
