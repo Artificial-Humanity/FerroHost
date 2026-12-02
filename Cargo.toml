@@ -2,6 +2,7 @@
 members = [
     "adapters/antigravity",
     "adapters/grok",
+    "adapters/local",
     "adapters/muse",
     "adapters/support",
     "contracts",
