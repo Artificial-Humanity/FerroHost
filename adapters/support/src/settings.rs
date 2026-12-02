@@ -64,17 +64,7 @@ fn read_bounded_regular_bytes(
 /// With [`FinalLink::Follow`], a link target removed after that pre-check reads as a
 /// missing file (`Ok(None)`); with [`FinalLink::Refuse`] every open error is returned.
 fn open_regular(path: &Path, links: FinalLink) -> io::Result<Option<File>> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(match links {
-            FinalLink::Refuse => libc::O_NOFOLLOW | libc::O_NONBLOCK,
-            FinalLink::Follow => libc::O_NONBLOCK,
-        });
-    }
-    let file = match options.open(path) {
+    let file = match open_file(path, links) {
         Ok(file) => file,
         Err(error) if links == FinalLink::Follow && error.kind() == io::ErrorKind::NotFound => {
             return Ok(None);
@@ -85,6 +75,20 @@ fn open_regular(path: &Path, links: FinalLink) -> io::Result<Option<File>> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Some(file))
+}
+
+pub(crate) fn open_file(path: &Path, _links: FinalLink) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(match _links {
+            FinalLink::Refuse => libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            FinalLink::Follow => libc::O_NONBLOCK,
+        });
+    }
+    options.open(path)
 }
 
 /// Fixed, non-sensitive reasons for one settings file whose update control is unknown.
