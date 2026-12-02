@@ -1,8 +1,12 @@
-//! Antigravity's hosted CLI version and update policy.
+//! Antigravity's native model catalog and hosted CLI version and update policy.
+
+mod catalog;
 
 use std::path::Path;
 
 use ferrohost_contracts::{Doctor, VendorCliVersionProbe, valid_release_version};
+
+pub use catalog::{AntigravityCatalogAdapter, agy_cli_model_id, split_agy_thinking_suffix};
 
 const AUTO_UPDATE_DISABLED: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
