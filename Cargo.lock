@@ -121,6 +121,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-adapter-muse"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-adapter-support",
+ "ferrohost-contracts",
+ "tempfile",
+]
+
+[[package]]
 name = "ferrohost-adapter-support"
 version = "0.1.0"
 dependencies = [
