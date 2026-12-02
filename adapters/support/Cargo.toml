@@ -9,6 +9,8 @@ description = "Shared support for FerroHost vendor adapters"
 
 [dependencies]
 ferrohost-contracts = { path = "../../contracts" }
+serde_json.workspace = true
+thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

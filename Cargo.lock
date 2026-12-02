@@ -116,6 +116,7 @@ dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-contracts",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
 ]
@@ -135,7 +136,9 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
  "libc",
+ "serde_json",
  "tempfile",
+ "thiserror",
 ]
 
 [[package]]

@@ -741,6 +741,20 @@ impl<'a> CatalogContext<'a> {
     }
 }
 
+/// The vendor cache evidence for one exact model id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelContextLookup {
+    /// No usable cache or model entry was available.
+    Unreadable,
+    /// The cache has no entry for this exact model id.
+    Absent,
+    /// The model's own window and its offered sizes, sorted and deduplicated.
+    Found {
+        window: Option<u64>,
+        offered: Vec<u64>,
+    },
+}
+
 /// What a vendor offers and how it is shown. The Hub calls it; FerroDeck shows the answers.
 pub trait Catalog: Adapter {
     /// How FerroDeck shows this vendor. Constant for an adapter build.
@@ -765,6 +779,19 @@ pub trait Catalog: Adapter {
     /// build, performs no I/O and must not panic. The default is `false`.
     fn reads_vendor_files(&self) -> bool {
         false
+    }
+
+    /// Exact model context evidence for launch validation and session discovery.
+    ///
+    /// The adapter requests a file by name relative to the vendor's data directory. The
+    /// caller supplies a bounded reader and returns `None` if it cannot read the file.
+    /// The result is native cache evidence and can exceed the presentation catalog's limits.
+    fn lookup_model_context(
+        &self,
+        _model_id: &str,
+        _read_cache: &dyn Fn(&str) -> Option<String>,
+    ) -> ModelContextLookup {
+        ModelContextLookup::Unreadable
     }
 }
 
