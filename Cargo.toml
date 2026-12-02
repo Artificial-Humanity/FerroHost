@@ -1,5 +1,12 @@
 [workspace]
-members = ["adapters/grok", "adapters/support", "contracts", "host", "proto"]
+members = [
+    "adapters/antigravity",
+    "adapters/grok",
+    "adapters/support",
+    "contracts",
+    "host",
+    "proto",
+]
 resolver = "3"
 
 [workspace.package]
