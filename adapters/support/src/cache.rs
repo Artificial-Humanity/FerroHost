@@ -1,6 +1,7 @@
 //! Bounded reads and provenance for a vendor's model cache.
 
-use std::fs::{File, Metadata};
+use std::collections::BinaryHeap;
+use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -155,20 +156,202 @@ fn resolve_under_home(home: &Path, rel: &Path) -> Result<Option<PathBuf>, CacheF
     let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
         return Err(CacheFileProblem::NotRegular);
     };
-    let home = match home.canonicalize() {
-        Ok(home) => home,
+    resolve_directory(home, parent)
+        .map(|directory| directory.map(|dir| dir.join(name)))
+        .map_err(|problem| match problem {
+            DirectoryProblem::OutsideRoot => CacheFileProblem::OutsideHome,
+            DirectoryProblem::Io(kind) => CacheFileProblem::Io(kind),
+        })
+}
+
+enum DirectoryProblem {
+    OutsideRoot,
+    Io(ErrorKind),
+}
+
+fn resolve_directory(base: &Path, relative: &Path) -> Result<Option<PathBuf>, DirectoryProblem> {
+    let base = match base.canonicalize() {
+        Ok(base) => base,
         Err(error) if is_missing(error.kind()) => return Ok(None),
-        Err(error) => return Err(CacheFileProblem::Io(error.kind())),
+        Err(error) => return Err(DirectoryProblem::Io(error.kind())),
     };
-    let dir = match home.join(parent).canonicalize() {
+    let dir = match base.join(relative).canonicalize() {
         Ok(dir) => dir,
         Err(error) if is_missing(error.kind()) => return Ok(None),
-        Err(error) => return Err(CacheFileProblem::Io(error.kind())),
+        Err(error) => return Err(DirectoryProblem::Io(error.kind())),
     };
-    if !dir.starts_with(&home) {
-        return Err(CacheFileProblem::OutsideHome);
+    if !dir.starts_with(&base) {
+        return Err(DirectoryProblem::OutsideRoot);
     }
-    Ok(Some(dir.join(name)))
+    Ok(Some(dir))
+}
+
+/// Root under which a multi-file cache must resolve.
+#[derive(Clone, Copy)]
+pub enum CacheRoot<'a> {
+    Home,
+    /// Absolute directory named in a vendor setting. Diagnostics include only the setting name.
+    Setting {
+        name: &'static str,
+        path: &'a Path,
+    },
+}
+
+impl CacheRoot<'_> {
+    fn shown(self) -> &'static str {
+        match self {
+            Self::Home => "~",
+            Self::Setting { name, .. } => name,
+        }
+    }
+
+    fn described(self) -> String {
+        match self {
+            Self::Home => "the home directory".to_owned(),
+            Self::Setting { name, .. } => format!("`{name}`"),
+        }
+    }
+}
+
+/// A regular UTF-8-named `*.json` file read from a bounded vendor cache directory.
+#[derive(Debug)]
+pub struct CacheFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub modified: Option<SystemTime>,
+}
+
+#[derive(Debug, Default)]
+pub struct CacheDir {
+    /// Read files in name order.
+    pub files: Vec<CacheFile>,
+    /// Directories, oversized files, and entries past the count or byte budget.
+    pub unread: usize,
+    /// Links and other non-regular entries, including FIFOs and devices.
+    pub refused: usize,
+}
+
+/// Read the first `max_files` JSON entries in byte order under a cache root. An absent home,
+/// root or directory has no cache. Other I/O failures and deadlines are transport errors.
+/// Reject a directory resolving outside the root and skip non-regular final entries. Each
+/// file is capped at 1 MiB, and the read honors the shared `max_total_bytes` budget.
+pub fn read_cache_dir(
+    cx: &CatalogContext<'_>,
+    vendor: &str,
+    root: CacheRoot<'_>,
+    rel_dir: &str,
+    max_files: usize,
+    max_total_bytes: u64,
+) -> Result<Option<CacheDir>, VendorAdapterError> {
+    let shown = format!("{}/{rel_dir}", root.shown());
+    let invalid = |reason| VendorAdapterError::InvalidConfig {
+        vendor: vendor.to_owned(),
+        reason,
+    };
+    let transport = |reason| VendorAdapterError::Transport {
+        vendor: vendor.to_owned(),
+        reason,
+    };
+    let rel = Path::new(rel_dir);
+    if rel.as_os_str().is_empty()
+        || !rel
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(invalid(format!(
+            "cache directory `{shown}` is not inside {}",
+            root.described()
+        )));
+    }
+    let Some(home) = cx.home else {
+        return Ok(None);
+    };
+    let base = match root {
+        CacheRoot::Home => home,
+        CacheRoot::Setting { path, .. } if path.is_absolute() => path,
+        CacheRoot::Setting { name, .. } => {
+            return Err(invalid(format!("`{name}` is not an absolute path")));
+        }
+    };
+    let deadline = || {
+        cx.remaining().is_zero().then(|| {
+            transport(format!(
+                "the catalog deadline passed while reading `{shown}`"
+            ))
+        })
+    };
+    let io = |kind| transport(format!("cannot read `{shown}`: {kind}"));
+    if let Some(error) = deadline() {
+        return Err(error);
+    }
+    let Some(dir) = resolve_directory(base, rel).map_err(|problem| match problem {
+        DirectoryProblem::OutsideRoot => {
+            invalid(format!("`{shown}` resolves outside {}", root.described()))
+        }
+        DirectoryProblem::Io(kind) => io(kind),
+    })?
+    else {
+        return Ok(None);
+    };
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if is_missing(error.kind()) => return Ok(None),
+        Err(error) => return Err(io(error.kind())),
+    };
+
+    // Keep only the smallest `max_files` names, independent of filesystem listing order.
+    let mut names = BinaryHeap::new();
+    let mut found = CacheDir::default();
+    for entry in entries {
+        if let Some(error) = deadline() {
+            return Err(error);
+        }
+        let name = entry.map_err(|error| io(error.kind()))?.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if Path::new(name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            != Some("json")
+        {
+            continue;
+        }
+        names.push(name.to_owned());
+        if names.len() > max_files {
+            names.pop();
+            found.unread += 1;
+        }
+    }
+    let mut left = max_total_bytes;
+    for name in names.into_sorted_vec() {
+        if let Some(error) = deadline() {
+            return Err(error);
+        }
+        match read_regular_within(&dir.join(&name), MAX_CACHE_FILE_BYTES, left) {
+            Ok(Some((bytes, meta))) => {
+                left -= bytes.len() as u64;
+                found.files.push(CacheFile {
+                    name,
+                    bytes,
+                    modified: meta.modified().ok(),
+                });
+            }
+            Ok(None) => {} // Removed after listing.
+            Err(
+                CacheFileProblem::Directory
+                | CacheFileProblem::TooLarge
+                | CacheFileProblem::OverBudget,
+            ) => found.unread += 1,
+            Err(
+                CacheFileProblem::FinalLink
+                | CacheFileProblem::NotRegular
+                | CacheFileProblem::OutsideHome,
+            ) => found.refused += 1,
+            Err(CacheFileProblem::Io(kind)) => return Err(io(kind)),
+        }
+    }
+    Ok(Some(found))
 }
 
 /// Read only a regular cache file, without following a final link or waiting on a FIFO.

@@ -127,6 +127,7 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-contracts",
+ "serde_json",
  "tempfile",
 ]
 
