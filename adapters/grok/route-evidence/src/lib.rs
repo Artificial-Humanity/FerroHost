@@ -1,6 +1,11 @@
-//! Lexical Grok transcript evidence.
+//! Native Grok transcript and terminal route evidence.
 
 use std::path::{Path, PathBuf};
+
+mod headless_wire;
+mod terminal_prompt;
+
+pub use terminal_prompt::{GrokTerminalPromptRoute, terminal_prompt_envelope};
 
 /// Session ID exported by the Grok harness.
 pub const SESSION_ID_ENV: &str = "GROK_SESSION_ID";

@@ -26,8 +26,10 @@ mod launch;
 mod mcp;
 mod mcp_target;
 mod permissions;
+mod route;
 mod screen;
 mod session;
+mod terminal_prompt;
 mod transcript_path;
 
 pub use adapter::Adapter;
@@ -56,9 +58,14 @@ pub use permissions::{
     AutoApproval, NativePermissionSupport, Posture, RulePreset, SandboxChoice, Transport,
     UnenforcedDefaults,
 };
+pub use route::RouteEnvelope;
 pub use screen::{Screen, StartupPromptRule, is_horizontal_rule_line};
 pub use session::{
     AdapterReadiness, PostCompactionContext, Session, TeardownOutcome, TeardownTarget,
     TurnDeliveryOutcome,
+};
+pub use terminal_prompt::{
+    HeadlessWireDialect, TerminalPromptFallback, TerminalPromptMode, TerminalPromptPlan,
+    TerminalPromptRoute,
 };
 pub use transcript_path::validate_project_jsonl_transcript;
