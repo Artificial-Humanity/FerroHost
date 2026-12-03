@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
+mod filesystem;
 mod terminal_prompt;
 
+pub use filesystem::{
+    SessionTranscript, resolve_session_directory, route_session_roots, transcripts,
+};
 pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
 
 /// Canonical vendor name for Muse routes.
@@ -46,10 +50,7 @@ pub fn default_sessions_root(home: &Path) -> PathBuf {
 
 /// Return the default directory-backed Muse transcript with native path separators.
 pub fn default_transcript_path(home: &Path, session_id: &str) -> PathBuf {
-    home.join(".local")
-        .join("share")
-        .join("muse")
-        .join("sessions")
+    filesystem::route_sessions_root(home)
         .join(session_id)
         .join(SESSION_TRANSCRIPT)
 }
