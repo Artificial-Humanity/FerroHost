@@ -1,7 +1,7 @@
 //! Grok's project MCP server fields in `[mcp_servers.<name>]`.
 
-use ferrohost_contracts::McpServer;
-use ferrohost_contracts::{Adapter, Mcp, McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue};
+use ferrohost_adapter_support::mcp::render_mcp_servers;
+use ferrohost_contracts::{Adapter, Mcp, McpConfig, McpServer};
 use ferrohost_grok_mcp_target::PROJECT_MCP_TARGET;
 
 #[derive(Debug)]
@@ -19,97 +19,15 @@ impl Mcp for GrokMcpAdapter {
     }
 
     fn write_config<'a>(&self, server: McpServer<'a>) -> Result<McpConfig<'a>, String> {
-        match server {
-            McpServer::Stdio { command, args, env } => stdio(command, args, env),
-            McpServer::Http { url, headers } => http(url, headers),
-            McpServer::Sse { .. } => {
-                Err("Grok connects to streamable HTTP servers only, not SSE".into())
-            }
-        }
+        render_mcp_servers(PROJECT_MCP_TARGET.title, server)
     }
-}
-
-fn stdio<'a>(
-    command: &'a str,
-    args: &'a [String],
-    env: Vec<(&'a str, McpEnvValue<'a>)>,
-) -> Result<McpConfig<'a>, String> {
-    use McpConfigValue::{List, Map, Text};
-
-    let mut fields = vec![("command", Text(command))];
-    if !args.is_empty() {
-        fields.push(("args", List(args.iter().map(String::as_str).collect())));
-    }
-    let (mut literals, mut forwarded) = (Vec::new(), Vec::new());
-    for (key, value) in env {
-        match value {
-            McpEnvValue::Literal(value) => literals.push((key, value.into())),
-            McpEnvValue::Secret(var) if var == key => forwarded.push(var),
-            McpEnvValue::Secret(var) => {
-                return Err(format!(
-                    "`env.{key}` reads the variable `{var}`, and Grok forwards \
-                     a secret variable under its own name"
-                ));
-            }
-        }
-    }
-    if !literals.is_empty() {
-        fields.push(("env", Map(literals)));
-    }
-    if !forwarded.is_empty() {
-        fields.push(("env_vars", List(forwarded)));
-    }
-    Ok(fields)
-}
-
-fn http<'a>(
-    url: &'a str,
-    headers: Vec<(&'a str, McpHeaderValue<'a>)>,
-) -> Result<McpConfig<'a>, String> {
-    use McpConfigValue::{Map, Text};
-
-    let mut fields = vec![("url", Text(url))];
-    let (mut literals, mut from_env, mut bearer) = (Vec::new(), Vec::new(), None);
-    for (header, value) in headers {
-        match value {
-            McpHeaderValue::Literal(value) => literals.push((header, value.into())),
-            McpHeaderValue::Secret { env, scheme: None } => from_env.push((header, env.into())),
-            McpHeaderValue::Secret {
-                env,
-                scheme: Some(scheme),
-            } if header.eq_ignore_ascii_case("authorization")
-                && scheme.eq_ignore_ascii_case("bearer") =>
-            {
-                bearer = Some(env);
-            }
-            McpHeaderValue::Secret {
-                scheme: Some(scheme),
-                ..
-            } => {
-                return Err(format!(
-                    "the secret header `{header}` has the scheme `{scheme}`, and \
-                     Grok sends a secret header either whole or as \
-                     `Authorization: Bearer`"
-                ));
-            }
-        }
-    }
-    if let Some(env) = bearer {
-        fields.push(("bearer_token_env_var", Text(env)));
-    }
-    if !literals.is_empty() {
-        fields.push(("http_headers", Map(literals)));
-    }
-    if !from_env.is_empty() {
-        fields.push(("env_http_headers", Map(from_env)));
-    }
-    Ok(fields)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use McpConfigValue::{List, Map, Text};
+    use ferrohost_contracts::{McpConfigValue, McpEnvValue, McpHeaderValue};
 
     #[test]
     fn stdio_keeps_arguments_and_variables_in_input_order() {
