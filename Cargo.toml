@@ -14,6 +14,7 @@ members = [
     "adapters/claude/settings-syntax",
     "adapters/claude/terminal",
     "adapters/codex",
+    "adapters/codex/app-server-protocol",
     "adapters/codex/attempt",
     "adapters/codex/config-syntax",
     "adapters/codex/mcp-target",
