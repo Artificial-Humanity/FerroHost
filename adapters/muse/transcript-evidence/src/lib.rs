@@ -1,8 +1,87 @@
-//! Native display, model, token, and quota evidence from Muse transcript rows.
+//! Native user intent, display, model, token, and quota evidence from Muse transcript rows.
 
 use serde_json::Value;
 
 const RUNTIME_SESSION_TYPE: &str = "runtime.session";
+const ACCEPTED_USER_INTENT_TYPE: &str = "runtime.user_intent.accepted";
+
+/// Recognize a parsed accepted-user-intent event even when its payload is absent.
+pub fn is_accepted_user_intent(row: &Value) -> bool {
+    row.get("payload_type").and_then(Value::as_str) == Some(ACCEPTED_USER_INTENT_TYPE)
+}
+
+/// Extract the nonempty text forms from a Muse accepted user intent JSONL row.
+/// This is the delivery evidence view, with exact user roles and text block tags.
+pub fn accepted_user_intent_texts(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    // Keep the delivery scan's literal prefilter before decoding the event.
+    if !trimmed.contains(ACCEPTED_USER_INTENT_TYPE) {
+        return Vec::new();
+    }
+    let Ok(row) = serde_json::from_str::<Value>(trimmed) else {
+        return Vec::new();
+    };
+    if !is_accepted_user_intent(&row) {
+        return Vec::new();
+    }
+    let Some(payload) = row.get("payload") else {
+        return Vec::new();
+    };
+    let mut texts = Vec::new();
+    if let Some(text) = payload.get("text").and_then(Value::as_str)
+        && !text.is_empty()
+    {
+        texts.push(text.to_string());
+    }
+    if let Some(messages) = payload.get("model_messages").and_then(Value::as_array) {
+        let mut message_parts = Vec::new();
+        for message in messages {
+            let role_ok = message
+                .get("role")
+                .and_then(Value::as_str)
+                .is_none_or(|r| r == "user");
+            if !role_ok {
+                continue;
+            }
+            match message.get("content") {
+                Some(Value::String(text)) if !text.is_empty() => {
+                    message_parts.push(text.to_string());
+                }
+                Some(Value::Array(blocks)) => {
+                    let mut block_parts = Vec::new();
+                    for block in blocks {
+                        let kind_ok = block
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .is_none_or(|k| k == "text");
+                        let type_ok = block
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_none_or(|t| t == "text");
+                        if kind_ok
+                            && type_ok
+                            && let Some(t) = block.get("text").and_then(Value::as_str)
+                            && !t.is_empty()
+                        {
+                            block_parts.push(t);
+                        }
+                    }
+                    if !block_parts.is_empty() {
+                        message_parts.push(block_parts.join("\n"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !message_parts.is_empty() {
+            let joined = message_parts.join("\n");
+            if !texts.contains(&joined) {
+                texts.push(joined);
+            }
+        }
+    }
+    texts
+}
 
 /// Display fields from one parsed Muse transcript row.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,7 +102,7 @@ pub enum DisplayEvent<'a> {
 /// Decode the exact native row types used in transcript display.
 pub fn display_event(row: &Value) -> Option<DisplayEvent<'_>> {
     match row.get("payload_type").and_then(Value::as_str)? {
-        "runtime.user_intent.accepted" => {
+        ACCEPTED_USER_INTENT_TYPE => {
             let messages = row.pointer("/payload/model_messages")?.as_array()?;
             let contents = messages.iter().filter_map(|message| message.get("content"));
             Some(DisplayEvent::UserIntent(contents.collect()))
@@ -233,6 +312,33 @@ pub fn decode_completed_usage(row: &Value) -> CompletedUsage<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn display_intent_keeps_content_from_all_roles_in_order() {
+        let row = serde_json::json!({
+            "payload_type": "runtime.user_intent.accepted",
+            "payload": {
+                "text": "delivery text only",
+                "model_messages": [
+                    {"role": "assistant", "content": "assistant text"},
+                    {"role": "USER", "content": [{"text": "block"}]},
+                    {"role": "user", "content": ""},
+                    {"role": "user", "content": null},
+                    {"role": "user"}
+                ]
+            }
+        });
+        let contents =
+            [0, 1, 2, 3].map(|index| &row["payload"]["model_messages"][index]["content"]);
+        assert_eq!(
+            display_event(&row),
+            Some(DisplayEvent::UserIntent(contents.to_vec()))
+        );
+        assert_eq!(
+            display_event(&serde_json::json!({"payload_type": "runtime.user_intent.accepted"})),
+            None
+        );
+    }
 
     #[test]
     fn display_requires_run_rows_and_uses_exact_completion_status() {
