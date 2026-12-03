@@ -1,6 +1,62 @@
-//! Model settings and cache evidence written by Codex.
+//! Rollout settings and model-cache evidence written by Codex.
 
 use serde_json::{Map, Value};
+
+/// The native permission facts stated by a Codex rollout row.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RolloutPermissionMode {
+    Plan,
+    Approval {
+        policy: String,
+        sandbox: Option<String>,
+    },
+}
+
+/// Read the newest permission report in the supplied JSONL. An unusable report
+/// on a stating row masks older reports. A plan collaboration mode wins over
+/// the approval and sandbox fields on the same row.
+pub fn latest_permission_mode(jsonl: &str) -> Option<RolloutPermissionMode> {
+    jsonl
+        .lines()
+        .rev()
+        .find_map(|line| {
+            if !line.contains("approval_policy") && !line.contains("collaboration_mode") {
+                return None;
+            }
+            let row: Value = serde_json::from_str(line.trim()).ok()?;
+            if !matches!(
+                row.get("type").and_then(Value::as_str),
+                Some("turn_context" | "session_meta")
+            ) {
+                return None;
+            }
+            let payload = row.get("payload")?;
+            let approval = payload.get("approval_policy");
+            if approval.is_none() && payload.get("collaboration_mode").is_none() {
+                return None;
+            }
+            if payload
+                .pointer("/collaboration_mode/mode")
+                .and_then(Value::as_str)
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("plan"))
+            {
+                return Some(Some(RolloutPermissionMode::Plan));
+            }
+            Some(approval.and_then(Value::as_str).map(|policy| {
+                let sandbox = payload
+                    .pointer("/sandbox_policy/type")
+                    .or_else(|| payload.get("sandbox_policy"))
+                    .or_else(|| payload.get("sandbox_mode"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                RolloutPermissionMode::Approval {
+                    policy: policy.to_owned(),
+                    sandbox,
+                }
+            }))
+        })
+        .flatten()
+}
 
 /// The model entries in a cache object, in file order.
 pub fn model_rows(cache: &Map<String, Value>) -> Option<&[Value]> {

@@ -1,6 +1,27 @@
-//! Native usage and rate-limit evidence from Claude transcript rows.
+//! Native usage, rate-limit, and permission-mode evidence from Claude transcript rows.
 
 use serde_json::Value;
+
+/// Read the newest stated permission mode in the supplied JSONL.
+///
+/// Invalid JSON and sidechain rows are skipped. A non-string value on the newest
+/// stating row masks any older report.
+pub fn latest_permission_mode(jsonl: &str) -> Option<String> {
+    jsonl
+        .lines()
+        .rev()
+        .find_map(|line| {
+            if !line.contains("\"permissionMode\"") {
+                return None;
+            }
+            let row: Value = serde_json::from_str(line.trim()).ok()?;
+            if row.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            Some(row.get("permissionMode")?.as_str().map(ToOwned::to_owned))
+        })
+        .flatten()
+}
 
 /// Evidence classification for an already parsed transcript row.
 #[derive(Debug, PartialEq, Eq)]

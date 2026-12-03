@@ -3,6 +3,11 @@
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 use serde_json::{Map, Value, json};
 
+/// The raw default mode written in Claude's settings document.
+pub fn default_permission_mode(settings: &Value) -> Option<&str> {
+    settings.pointer("/permissions/defaultMode")?.as_str()
+}
+
 /// Native transports and automatic reviewer choices supported by the permission compiler.
 pub const PERMISSION_SUPPORT: NativePermissionSupport =
     NativePermissionSupport::new(&[Transport::Pty, Transport::Print], &[AutoApproval::Native]);

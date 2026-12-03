@@ -1,10 +1,15 @@
-//! Codex launch configuration names and read-only trust interpretation.
+//! Codex configuration paths, project trust, and approval policy interpretation.
 //! Callers choose the inputs, resolve the project and read the configuration.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub const HOME_ENV: &str = "CODEX_HOME";
+
+/// Codex's configuration directory under a caller-selected home.
+pub fn default_config_home(home: &Path) -> PathBuf {
+    home.join(".codex")
+}
 
 /// Resolve the configuration directory for a launch. Relative directory inputs are
 /// resolved from the caller's base. The override precedes ambient home, but an
@@ -18,10 +23,10 @@ pub fn launch_config_home(
     let home = explicit
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home_override.map(|home| home.join(".codex")))
+        .or_else(|| home_override.map(default_config_home))
         .or_else(|| {
             home.filter(|value| !value.is_empty())
-                .map(|home| Path::new(home).join(".codex"))
+                .map(|home| default_config_home(Path::new(home)))
         })
         .ok_or("Codex trust check requires CODEX_HOME or HOME to locate config.toml")?;
     Ok(base.join(home))
@@ -34,6 +39,43 @@ pub fn config_path(config_home: &Path) -> PathBuf {
 /// Returns the default Codex configuration path under a caller-selected home.
 pub fn default_home_config_path(home: &Path) -> PathBuf {
     home.join(".codex/config.toml")
+}
+
+/// Codex's native approval behavior for an observed approval and sandbox pair.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ApprovalBehavior<'a> {
+    Bypass,
+    Automatic,
+    Prompt,
+    Other(&'a str),
+}
+
+pub fn approval_behavior<'a>(policy: &'a str, sandbox: Option<&str>) -> ApprovalBehavior<'a> {
+    let policy = policy.trim();
+    if policy.eq_ignore_ascii_case("never")
+        && sandbox.is_some_and(|value| value.trim().eq_ignore_ascii_case("danger-full-access"))
+    {
+        ApprovalBehavior::Bypass
+    } else if policy.eq_ignore_ascii_case("full-auto") {
+        ApprovalBehavior::Automatic
+    } else if ["on-request", "on-failure", "untrusted"]
+        .iter()
+        .any(|value| policy.eq_ignore_ascii_case(value))
+    {
+        ApprovalBehavior::Prompt
+    } else {
+        ApprovalBehavior::Other(policy)
+    }
+}
+
+/// Read the approval behavior from a parsed Codex configuration.
+pub fn configured_approval_behavior(config: &toml::Table) -> Option<ApprovalBehavior<'_>> {
+    let policy = config.get("approval_policy")?.as_str()?.trim();
+    if policy.is_empty() {
+        return None;
+    }
+    let sandbox = config.get("sandbox_mode").and_then(toml::Value::as_str);
+    Some(approval_behavior(policy, sandbox))
 }
 
 /// The first configured candidate determines trust, including when the entry
