@@ -37,6 +37,7 @@ members = [
     "adapters/muse/permission-syntax",
     "adapters/muse/route-evidence",
     "adapters/muse/terminal",
+    "adapters/muse/transcript-evidence",
     "adapters/ollama",
     "adapters/ollama/model-evidence",
     "adapters/ollama/terminal",
