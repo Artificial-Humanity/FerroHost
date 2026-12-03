@@ -1,6 +1,7 @@
 //! Native Antigravity route, transcript, and quota request facts.
 
 pub mod agentapi;
+mod brain;
 mod cli_log;
 
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
+pub use brain::{PassiveBrainCandidate, passive_brain_candidates};
 pub use cli_log::{cli_log_candidates, read_cli_log_ports};
 
 /// Canonical vendor name used in native hosted fallback session names.
