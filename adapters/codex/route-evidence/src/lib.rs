@@ -14,6 +14,16 @@ pub use direct_binding::{
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "codex";
 
+/// Read the hook's thread ID field, preserving presence for non-string values.
+pub fn hook_session_field(payload: &Value) -> Option<&Value> {
+    payload.get("thread_id")
+}
+
+/// Match the Codex hook's case-sensitive marker in a lossy transcript path string.
+pub fn hook_transcript_path_matches(path: &str) -> bool {
+    path.contains(".codex")
+}
+
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "codex-";
 
@@ -156,6 +166,18 @@ pub fn usage_rollout_uuid_candidate(name: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_evidence_keeps_raw_thread_ids_and_lexical_path_matching() {
+        let payload = serde_json::json!({"thread_id": null, "threadId": "alias"});
+        assert_eq!(hook_session_field(&payload), Some(&Value::Null));
+        assert_eq!(
+            hook_session_field(&serde_json::json!({"threadId": "alias"})),
+            None
+        );
+        assert!(hook_transcript_path_matches("rollout.codex-copy.jsonl"));
+        assert!(!hook_transcript_path_matches("rollout.CODEX-copy.jsonl"));
+    }
 
     #[test]
     fn session_index_route_record_preserves_first_present_native_fields() {

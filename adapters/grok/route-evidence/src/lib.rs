@@ -31,6 +31,21 @@ pub const SESSION_ID_ENV: &str = "GROK_SESSION_ID";
 /// Hook event name exported by the Grok harness for lifecycle hook invocations.
 pub const HOOK_EVENT_ENV: &str = "GROK_HOOK_EVENT";
 
+/// Read the native hook event field, preserving presence for non-string values.
+pub fn hook_event_field(payload: &Value) -> Option<&Value> {
+    payload.get("hookEventName")
+}
+
+/// Read the hook's session ID field, preserving presence for non-string values.
+pub fn hook_session_field(payload: &Value) -> Option<&Value> {
+    payload.get("sessionId")
+}
+
+/// Match the Grok hook's case-sensitive marker in a lossy transcript path string.
+pub fn hook_transcript_path_matches(path: &str) -> bool {
+    path.contains(".grok")
+}
+
 const CHAT_HISTORY_TRANSCRIPT: &str = "chat_history.jsonl";
 
 /// Return the default Grok sessions root with native path separators.
@@ -213,6 +228,18 @@ pub fn is_cli_variant_basename(basename: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_evidence_keeps_raw_fields_and_lexical_path_matching() {
+        let payload = serde_json::json!({"hookEventName": null, "sessionId": 42});
+        assert_eq!(hook_event_field(&payload), Some(&Value::Null));
+        assert_eq!(hook_session_field(&payload), Some(&serde_json::json!(42)));
+        let aliases = serde_json::json!({"hook_event_name": "Stop", "session_id": "alias"});
+        assert_eq!(hook_event_field(&aliases), None);
+        assert_eq!(hook_session_field(&aliases), None);
+        assert!(hook_transcript_path_matches("history.grok-copy.jsonl"));
+        assert!(!hook_transcript_path_matches("history.Grok-copy.jsonl"));
+    }
 
     #[test]
     fn active_session_path_is_lexical_and_array_is_required() {

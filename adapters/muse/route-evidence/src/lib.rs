@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::Value;
 
 mod terminal_prompt;
 
@@ -10,6 +11,16 @@ pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
 
 /// Canonical vendor name for Muse routes.
 pub const VENDOR_ID: &str = "muse";
+
+/// Read the native hook event field, preserving presence for non-string values.
+pub fn hook_event_field(payload: &Value) -> Option<&Value> {
+    payload.get("event")
+}
+
+/// Match the Muse hook's case-sensitive markers in a lossy transcript path string.
+pub fn hook_transcript_path_matches(path: &str) -> bool {
+    path.contains(".muse") || path.contains("/muse/")
+}
 
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "muse-";
@@ -64,6 +75,20 @@ pub fn is_versioned_cli_basename(basename: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_evidence_keeps_the_raw_event_and_lexical_path_matching() {
+        let payload = serde_json::json!({"event": false});
+        assert_eq!(hook_event_field(&payload), Some(&Value::Bool(false)));
+        assert_eq!(
+            hook_event_field(&serde_json::json!({"hookEventName": "Stop"})),
+            None
+        );
+        assert!(hook_transcript_path_matches("session.muse-copy.jsonl"));
+        assert!(hook_transcript_path_matches("share/muse/session.jsonl"));
+        assert!(!hook_transcript_path_matches("share/Muse/session.jsonl"));
+        assert!(!hook_transcript_path_matches("muse/session.jsonl"));
+    }
 
     #[test]
     fn usage_transcript_session_id_keeps_the_raw_parent() {
