@@ -143,6 +143,40 @@ pub fn screen_is_hook_trust_dialog(cleaned: &str) -> bool {
         && lines.any(|line| line == "Review plugin hooks")
 }
 
+// Complete composer placeholder hint set extracted from the installed Muse build
+// Muse Code 1.4.18 (1.4.18-R8587.1), binary `~/.local/bin/muse-bin-1.4.18-R8587.1`
+// (strings table adjacent to `/resume reopens a past session (--last for the latest)`).
+const MUSE_HINTS: &[&str] = &[
+    "Type @ to search and insert workspace file paths",
+    "Start a message with ! to run a shell command yourself",
+    "Paste an image with Ctrl+V \u{2014} file paths and URLs work too",
+    "Press Alt+V to dictate instead of typing",
+    "Tab queues or steers while a run is active",
+    "Press ? on an empty composer to see keyboard shortcuts",
+    "Press Ctrl+O to expand collapsed tool output",
+    "/side asks a quick question without touching this thread",
+    "/fork branches the conversation from the latest point",
+    "/goal pins a session objective with a progress bar",
+    "/resume reopens a past session (--last for the latest)",
+    "Ask to 'use a workflow' to fan out parallel agents on big tasks",
+    "Say 'use a workflow' to fan out agents on big tasks",
+    "Ask to monitor a running build or log and get pinged on changes",
+    "/agent opens the subagent command center",
+    "/tasks shows workflows, subagents and terminals in one place",
+    "/loop 10m <prompt> schedules a recurring prompt",
+    "Ctrl+B sends the selected task to the background queue",
+    "/skills browses ready-made skills for repeatable procedures",
+    "/plugins marketplace installs new commands and skills",
+    "/effort adjusts reasoning depth vs speed",
+    "/usage shows this session's token usage",
+    "/export saves the conversation to a text file",
+];
+
+/// Whether composer text exactly matches a native Muse placeholder.
+pub fn is_muse_placeholder_hint(text: &str) -> bool {
+    MUSE_HINTS.contains(&text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +203,25 @@ mod tests {
         assert!(!screen_is_hook_trust_dialog(
             &modal.replace("1. Review hooks", "1. Cancel")
         ));
+    }
+
+    #[test]
+    fn composer_placeholder_requires_an_exact_native_hint() {
+        let slash_hint = "/resume reopens a past session (--last for the latest)";
+        let image_hint = "Paste an image with Ctrl+V — file paths and URLs work too";
+        for hint in [slash_hint, image_hint] {
+            assert!(is_muse_placeholder_hint(hint), "{hint:?}");
+        }
+        for draft in [
+            "/review the open PR please",
+            "/resume reopens a past session",
+            "/Resume reopens a past session (--last for the latest)",
+            " /resume reopens a past session (--last for the latest)",
+            "/resume reopens a past session (--last for the latest) ",
+            "Paste an image with Ctrl+V - file paths and URLs work too",
+        ] {
+            assert!(!is_muse_placeholder_hint(draft), "{draft:?}");
+        }
     }
 
     #[test]
