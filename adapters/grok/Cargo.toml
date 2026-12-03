@@ -10,6 +10,7 @@ description = "Grok's FerroHost adapter"
 [dependencies]
 ferrohost-adapter-support = { path = "../support" }
 ferrohost-contracts = { path = "../../contracts" }
+ferrohost-grok-mcp-target = { path = "mcp-target" }
 ferrohost-grok-terminal = { path = "terminal" }
 serde.workspace = true
 serde_json.workspace = true
