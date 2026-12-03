@@ -4,6 +4,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+mod direct_binding;
+
+pub use direct_binding::{
+    DirectRouteBinding, LEGACY_ID_FIELDS, LEGACY_TEXT_FIELDS, LEGACY_THREAD_NAME_FIELD,
+};
+
 /// Environment marker naming the Codex sandbox.
 pub const SANDBOX_ENV: &str = "CODEX_SANDBOX";
 
