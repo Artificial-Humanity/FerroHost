@@ -11,6 +11,28 @@ pub use terminal_prompt::{GrokTerminalPromptRoute, terminal_prompt_envelope};
 /// Session ID exported by the Grok harness.
 pub const SESSION_ID_ENV: &str = "GROK_SESSION_ID";
 
+const CHAT_HISTORY_TRANSCRIPT: &str = "chat_history.jsonl";
+
+/// Return the default Grok sessions root with native path separators.
+pub fn default_sessions_root(home: &Path) -> PathBuf {
+    home.join(".grok").join("sessions")
+}
+
+/// Return the history path inside a caller-selected session directory.
+pub fn session_history_path(session_dir: &Path) -> PathBuf {
+    session_dir.join(CHAT_HISTORY_TRANSCRIPT)
+}
+
+/// Return the flat JSONL path for a session under the supplied root.
+pub fn flat_transcript_path(sessions_root: &Path, session_id: &str) -> PathBuf {
+    sessions_root.join(format!("{session_id}.jsonl"))
+}
+
+/// Match the exact basename of a directory-backed Grok history.
+pub fn is_session_history(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some(CHAT_HISTORY_TRANSCRIPT)
+}
+
 /// Return the default Usage discovery root with its legacy lexical spelling.
 pub fn usage_transcript_root(home: &Path) -> PathBuf {
     home.join(".grok/sessions")
@@ -26,7 +48,7 @@ pub fn usage_flat_transcript_stem(path: &Path) -> Option<&str> {
 
 /// Read the raw parent ID of an exact native history filename at any depth.
 pub fn usage_directory_transcript_session_id(path: &Path) -> Option<&str> {
-    if path.file_name()?.to_str()? != "chat_history.jsonl" {
+    if !is_session_history(path) {
         return None;
     }
     path.parent()?.file_name()?.to_str()

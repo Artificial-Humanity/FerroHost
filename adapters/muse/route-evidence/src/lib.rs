@@ -16,6 +16,16 @@ pub fn default_sessions_root(home: &Path) -> PathBuf {
     home.join(".local/share/muse/sessions")
 }
 
+/// Return the default directory-backed Muse transcript with native path separators.
+pub fn default_transcript_path(home: &Path, session_id: &str) -> PathBuf {
+    home.join(".local")
+        .join("share")
+        .join("muse")
+        .join("sessions")
+        .join(session_id)
+        .join(SESSION_TRANSCRIPT)
+}
+
 /// Match the basename used by directory-backed Muse session transcripts.
 pub fn is_session_transcript(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()) == Some(SESSION_TRANSCRIPT)
