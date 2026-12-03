@@ -53,10 +53,12 @@ pub fn host_fallback_persona_hint(conversation_id: &str) -> Option<&str> {
     conversation_id.strip_prefix(LEGACY_NAME)?.strip_prefix('-')
 }
 
-/// Return the default Usage discovery root with its legacy lexical spelling.
-pub fn usage_transcript_root(home: &Path) -> PathBuf {
+/// Return the default brain directory with its legacy lexical spelling.
+pub fn brain_root(home: &Path) -> PathBuf {
     home.join(".gemini/antigravity-cli/brain")
 }
+
+pub use brain_root as usage_transcript_root;
 
 /// A compact Usage transcript has an exact basename at any depth below the brain.
 /// Its ID is the first component under the root, even for a file directly there.
@@ -73,7 +75,8 @@ pub fn usage_compact_transcript_session_id<'a>(root: &Path, path: &'a Path) -> O
 }
 
 /// Build the compact transcript path from the raw conversation ID.
-pub fn host_fallback_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
+pub fn compact_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
+    // Keep the component-wise joins so the reported path uses native separators.
     home.join(".gemini")
         .join("antigravity-cli")
         .join("brain")
@@ -83,9 +86,24 @@ pub fn host_fallback_transcript_path(home: &Path, conversation_id: &str) -> Path
         .join("transcript.jsonl")
 }
 
+pub use compact_transcript_path as host_fallback_transcript_path;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brain_root_keeps_legacy_separator_spelling() {
+        let expected = if cfg!(windows) {
+            r"custom-home\.gemini/antigravity-cli/brain"
+        } else {
+            "custom-home/.gemini/antigravity-cli/brain"
+        };
+        assert_eq!(
+            brain_root(Path::new("custom-home")).as_os_str(),
+            std::ffi::OsStr::new(expected)
+        );
+    }
 
     #[test]
     fn usage_compact_transcript_uses_exact_basename_and_first_component() {
