@@ -18,7 +18,7 @@ pub use ferrohost_contracts::argv::{
 };
 pub use hosted_launch::{
     build_hosted_argv, prepare_hosted_launch, prepare_hosted_resume, resolve_hosted_binary,
-    resolve_hosted_binary_from_env,
+    resolve_hosted_binary_from_env, validate_hosted_config_spec,
 };
 pub use mcp::ClaudeMcpAdapter;
 pub use session::ClaudeSessionAdapter;

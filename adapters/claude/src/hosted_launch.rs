@@ -2,10 +2,26 @@ use std::path::{Path, PathBuf};
 
 use ferrohost_claude_terminal::{build_hosted_args, validate_hosted_config, validate_session_id};
 use ferrohost_contracts::{
-    AttachOrResumeRequest, VendorAdapterError, VendorLaunchPlan, VendorLaunchRequest,
+    AttachOrResumeRequest, ConfigEffectiveScope, VendorAdapterError, VendorConfigSpec,
+    VendorLaunchPlan, VendorLaunchRequest,
 };
 
 use crate::{CLAUDE_BINARY, CLAUDE_BINARY_ENV_VAR, ClaudeHostedLaunch};
+
+/// Validate hosted Claude settings and report when each setting takes effect.
+pub fn validate_hosted_config_spec(
+    model: Option<&str>,
+    thinking_effort: Option<&str>,
+) -> Result<VendorConfigSpec, VendorAdapterError> {
+    let (normalized_model, normalized_thinking_effort) =
+        validate_hosted_config(model, thinking_effort)?;
+    Ok(VendorConfigSpec {
+        normalized_model,
+        normalized_thinking_effort,
+        model_scope: ConfigEffectiveScope::NextLaunch,
+        thinking_effort_scope: ConfigEffectiveScope::NextLaunch,
+    })
+}
 
 /// Prepare a new hosted Claude session with the caller's compiled permission arguments.
 /// The supplied vector is used verbatim, including when empty.
