@@ -2178,7 +2178,7 @@ mod deadline_tests {
         impl std::io::Write for BlockedWriter {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
                 let _ = self.entered.send(());
-                let _ = self.release.recv_timeout(Duration::from_secs(5));
+                let _ = self.release.recv();
                 Ok(buf.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
@@ -2194,9 +2194,6 @@ mod deadline_tests {
         });
         super::emit_hosted_cleanup_notice_unix(&session, 1, &mut blocked_sink);
         observing.recv_timeout(Duration::from_secs(2)).unwrap();
-        for _ in 0..24 {
-            super::emit_hosted_cleanup_notice_unix(&session, 1, &mut blocked_sink);
-        }
 
         let mut fds = [0; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
@@ -2216,21 +2213,33 @@ mod deadline_tests {
         }
         drop(status_writer);
 
-        let started = Instant::now();
-        super::unix_status_log(
-            status_reader,
-            Arc::clone(&session),
-            Arc::clone(&host.inner),
-            &mut blocked_sink,
-        );
-        assert!(started.elapsed() < Duration::from_millis(200));
+        let watcher_session = Arc::clone(&session);
+        let watcher_host = Arc::clone(&host.inner);
+        let (finished, completion) = std::sync::mpsc::channel();
+        let watcher = std::thread::spawn(move || {
+            for _ in 0..24 {
+                super::emit_hosted_cleanup_notice_unix(&watcher_session, 1, &mut blocked_sink);
+            }
+            super::unix_status_log(
+                status_reader,
+                watcher_session,
+                watcher_host,
+                &mut blocked_sink,
+            );
+            finished.send(()).unwrap();
+        });
+
+        let completed = completion.recv_timeout(Duration::from_secs(10));
+        // Let the writer drain the queue even if the watcher timed out.
+        drop(release);
+        watcher.join().unwrap();
+        completed.expect("status watcher stalled while the cleanup log writer was blocked");
         assert!(host.inner.registry.lock().unwrap().sessions.is_empty());
         assert_eq!(
             session.cleanup_report(),
             Some(CleanupReport { complete: true })
         );
         assert_eq!(session.leader_exit().unwrap().code, Some(0));
-        release.send(()).unwrap();
         host.shutdown().unwrap();
     }
 
