@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use serde_json::Value;
 
 use super::token_count_payload;
@@ -74,6 +75,38 @@ fn window(value: &Value) -> Option<QuotaWindowEvidence> {
         window_minutes,
         resets_at_ms,
     })
+}
+
+/// Extract the display plan from a Codex auth document's unverified token payload.
+pub fn account_plan_from_auth(bytes: &[u8]) -> Option<String> {
+    let auth: Value = serde_json::from_slice(bytes).ok()?;
+    let token = auth.pointer("/tokens/id_token")?.as_str()?;
+    let mut segments = token.split('.');
+    let _header = segments.next()?;
+    let payload = segments.next()?;
+    let _signature = segments.next()?;
+    if segments.next().is_some() || payload.is_empty() {
+        return None;
+    }
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload))
+        .ok()?;
+    let claims: Value = serde_json::from_slice(&payload).ok()?;
+    let plan = claims
+        .get("https://api.openai.com/auth")?
+        .get("chatgpt_plan_type")?
+        .as_str()?
+        .trim();
+    if plan.is_empty()
+        || plan.len() > 64
+        || !plan
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(normalize_codex_plan(plan))
 }
 
 /// Normalize Codex's legacy plan spelling for display.
