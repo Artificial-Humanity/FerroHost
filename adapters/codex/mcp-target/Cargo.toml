@@ -5,7 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Codex project MCP file metadata"
+description = "Codex project MCP target and native server fields"
 
 [dependencies]
 ferrohost-contracts = { path = "../../../contracts" }
+ferrohost-mcp-rendering = { path = "../../mcp-rendering" }

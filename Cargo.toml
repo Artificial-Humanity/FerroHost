@@ -40,6 +40,7 @@ members = [
     "adapters/lemonade/model-evidence",
     "adapters/lemonade/terminal",
     "adapters/local",
+    "adapters/mcp-rendering",
     "adapters/muse",
     "adapters/muse/attempt",
     "adapters/muse/mcp-target",
