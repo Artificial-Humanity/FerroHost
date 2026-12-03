@@ -231,9 +231,11 @@ mod tests {
 
     #[test]
     fn settings_path_preserves_a_relative_home() {
+        let separator = std::path::MAIN_SEPARATOR;
+        let expected = format!("root/../relative{separator}.claude{separator}settings.json");
         assert_eq!(
             settings_path(Path::new("root/../relative")).as_os_str(),
-            PathBuf::from_iter(["root", "..", "relative", ".claude", "settings.json"]).as_os_str(),
+            std::ffi::OsStr::new(&expected),
         );
     }
 
