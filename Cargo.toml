@@ -2,6 +2,7 @@
 members = [
     "adapters/antigravity",
     "adapters/antigravity/attempt",
+    "adapters/antigravity/connect-rpc",
     "adapters/antigravity/mcp-target",
     "adapters/antigravity/permission-syntax",
     "adapters/antigravity/route-evidence",

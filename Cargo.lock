@@ -277,6 +277,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-antigravity-connect-rpc"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-antigravity-mcp-target"
 version = "0.1.0"
 dependencies = [
