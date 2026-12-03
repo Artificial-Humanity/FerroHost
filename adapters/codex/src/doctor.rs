@@ -10,7 +10,7 @@ use ferrohost_contracts::{
 };
 use serde::Deserialize;
 
-/// Passive update and managed release evidence for Codex.
+/// Update policy and managed release evidence for Codex.
 #[derive(Debug)]
 pub struct CodexVersionAdapter;
 
@@ -246,6 +246,23 @@ impl Doctor for CodexVersionAdapter {
         // Older app-server daemons used the standalone package. The caller already bound
         // this path to the running daemon, so either release layout can identify it.
         installed_package_version(executable).map(|(_, version)| version.to_owned())
+    }
+
+    #[cfg(unix)]
+    fn observe_daemon_version(&self, config_home: &Path) -> Option<String> {
+        if !config_home.is_absolute() {
+            return None;
+        }
+        crate::app_server::observe_daemon_version(config_home, None)
+    }
+
+    #[cfg(unix)]
+    fn observe_launched_daemon_version(
+        &self,
+        config_home: &Path,
+        expected_peer_pid: u32,
+    ) -> Option<String> {
+        crate::app_server::observe_daemon_version(config_home, Some(expected_peer_pid))
     }
 }
 
