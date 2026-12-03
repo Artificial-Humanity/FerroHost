@@ -8,4 +8,5 @@ publish = false
 description = "Antigravity vendor adapter for FerroHost"
 
 [dependencies]
+ferrohost-antigravity-mcp-target = { path = "mcp-target" }
 ferrohost-contracts = { path = "../../contracts" }

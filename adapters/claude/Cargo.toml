@@ -8,6 +8,7 @@ publish = false
 description = "Claude Code vendor adapter for FerroHost"
 
 [dependencies]
+ferrohost-claude-mcp-target = { path = "mcp-target" }
 ferrohost-adapter-support = { path = "../support" }
 ferrohost-claude-terminal = { path = "terminal" }
 ferrohost-contracts = { path = "../../contracts" }

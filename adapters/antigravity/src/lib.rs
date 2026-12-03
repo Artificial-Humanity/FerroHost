@@ -1,6 +1,7 @@
 //! Antigravity's native model catalog, terminal launch and CLI version policy.
 
 mod catalog;
+mod mcp;
 mod terminal;
 
 use std::path::Path;
@@ -8,6 +9,7 @@ use std::path::Path;
 use ferrohost_contracts::{Doctor, VendorCliVersionProbe, valid_release_version};
 
 pub use catalog::{AntigravityCatalogAdapter, agy_cli_model_id, split_agy_thinking_suffix};
+pub use mcp::AntigravityMcpAdapter;
 pub use terminal::{AGY_PROJECT_TRUST_PROMPT, AntigravityTerminalAdapter};
 
 const CLI_BINARY_NAME: &str = "agy";

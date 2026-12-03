@@ -1,6 +1,7 @@
-//! Ordered MCP fields for CLIs that use the same `mcp_servers` TOML schema.
+//! Ordered MCP fields shared by adapters with matching server schemas.
 
 use ferrohost_contracts::{McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue, McpServer};
+use std::borrow::Cow;
 
 /// Render the TOML server fields. The vendor title appears only in refusal messages.
 pub fn render_mcp_servers<'a>(
@@ -93,4 +94,56 @@ fn http<'a>(
         fields.push(("env_http_headers", Map(from_env)));
     }
     Ok(fields)
+}
+
+/// Render the JSON fields for CLIs with typed transports and template references.
+pub fn render_json_mcp_servers(server: McpServer<'_>) -> McpConfig<'_> {
+    use McpConfigValue::{List, Map, Text};
+
+    match server {
+        McpServer::Stdio { command, args, env } => {
+            let mut fields = vec![("command", Text(command))];
+            if !args.is_empty() {
+                fields.push(("args", List(args.iter().map(String::as_str).collect())));
+            }
+            if !env.is_empty() {
+                let env = env.into_iter().map(|(key, value)| {
+                    let value = match value {
+                        McpEnvValue::Literal(value) => Cow::Borrowed(value),
+                        McpEnvValue::Secret(var) => Cow::Owned(format!("${{{var}}}")),
+                    };
+                    (key, value)
+                });
+                fields.push(("env", Map(env.collect())));
+            }
+            fields
+        }
+        McpServer::Http { url, headers } => json_remote("http", url, headers),
+        McpServer::Sse { url, headers } => json_remote("sse", url, headers),
+    }
+}
+
+fn json_remote<'a>(
+    transport: &'static str,
+    url: &'a str,
+    headers: Vec<(&'a str, McpHeaderValue<'a>)>,
+) -> McpConfig<'a> {
+    use McpConfigValue::{Map, Text};
+
+    let mut fields = vec![("type", Text(transport)), ("url", Text(url))];
+    if !headers.is_empty() {
+        let headers = headers.into_iter().map(|(name, value)| {
+            let value = match value {
+                McpHeaderValue::Literal(value) => Cow::Borrowed(value),
+                McpHeaderValue::Secret { env, scheme: None } => Cow::Owned(format!("${{{env}}}")),
+                McpHeaderValue::Secret {
+                    env,
+                    scheme: Some(scheme),
+                } => Cow::Owned(format!("{scheme} ${{{env}}}")),
+            };
+            (name, value)
+        });
+        fields.push(("headers", Map(headers.collect())));
+    }
+    fields
 }

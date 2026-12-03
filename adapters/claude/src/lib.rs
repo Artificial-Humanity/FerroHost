@@ -3,6 +3,7 @@
 mod catalog;
 mod doctor;
 mod hosted_launch;
+mod mcp;
 mod session;
 
 pub use catalog::ClaudeCatalogAdapter;
@@ -16,4 +17,5 @@ pub use ferrohost_contracts::argv::{
     is_plain_model_id, positional_prompt_argument as safe_positional_prompt,
 };
 pub use hosted_launch::{build_hosted_argv, resolve_hosted_binary};
+pub use mcp::ClaudeMcpAdapter;
 pub use session::ClaudeSessionAdapter;

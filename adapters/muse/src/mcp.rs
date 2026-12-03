@@ -1,10 +1,8 @@
 //! Muse's project MCP server fields in `mcp_servers` in `.muse/settings.json`.
 
-use ferrohost_contracts::{
-    Adapter, Mcp, McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue, McpServer,
-};
+use ferrohost_adapter_support::mcp::render_json_mcp_servers;
+use ferrohost_contracts::{Adapter, Mcp, McpConfig, McpServer};
 use ferrohost_muse_mcp_target::PROJECT_MCP_TARGET;
-use std::borrow::Cow;
 
 #[derive(Debug)]
 pub struct MuseMcpAdapter;
@@ -21,62 +19,15 @@ impl Mcp for MuseMcpAdapter {
     }
 
     fn write_config<'a>(&self, server: McpServer<'a>) -> Result<McpConfig<'a>, String> {
-        use McpConfigValue::{List, Map, Text};
-
-        let fields = match server {
-            McpServer::Stdio { command, args, env } => {
-                let mut fields = vec![("command", Text(command))];
-                if !args.is_empty() {
-                    fields.push(("args", List(args.iter().map(String::as_str).collect())));
-                }
-                if !env.is_empty() {
-                    let env = env.into_iter().map(|(key, value)| {
-                        let value = match value {
-                            McpEnvValue::Literal(value) => Cow::Borrowed(value),
-                            McpEnvValue::Secret(var) => Cow::Owned(format!("${{{var}}}")),
-                        };
-                        (key, value)
-                    });
-                    fields.push(("env", Map(env.collect())));
-                }
-                fields
-            }
-            McpServer::Http { url, headers } => remote("http", url, headers),
-            McpServer::Sse { url, headers } => remote("sse", url, headers),
-        };
-        Ok(fields)
+        Ok(render_json_mcp_servers(server))
     }
-}
-
-fn remote<'a>(
-    transport: &'static str,
-    url: &'a str,
-    headers: Vec<(&'a str, McpHeaderValue<'a>)>,
-) -> McpConfig<'a> {
-    use McpConfigValue::{Map, Text};
-
-    let mut fields = vec![("type", Text(transport)), ("url", Text(url))];
-    if !headers.is_empty() {
-        let headers = headers.into_iter().map(|(name, value)| {
-            let value = match value {
-                McpHeaderValue::Literal(value) => Cow::Borrowed(value),
-                McpHeaderValue::Secret { env, scheme: None } => Cow::Owned(format!("${{{env}}}")),
-                McpHeaderValue::Secret {
-                    env,
-                    scheme: Some(scheme),
-                } => Cow::Owned(format!("{scheme} ${{{env}}}")),
-            };
-            (name, value)
-        });
-        fields.push(("headers", Map(headers.collect())));
-    }
-    fields
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use McpConfigValue::{List, Map, Text};
+    use ferrohost_contracts::{McpConfigValue, McpEnvValue, McpHeaderValue};
 
     #[test]
     fn stdio_uses_ordered_literal_values_and_same_name_or_renamed_references() {
