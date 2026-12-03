@@ -1,4 +1,4 @@
-//! Native token evidence from Claude assistant transcript rows.
+//! Native usage and rate-limit evidence from Claude transcript rows.
 
 use serde_json::Value;
 
@@ -41,6 +41,74 @@ pub fn decode_assistant_usage(row: &Value) -> AssistantUsage<'_> {
         cache_read: counter("cache_read_input_tokens"),
         cache_write: counter("cache_creation_input_tokens"),
     })
+}
+
+/// The effect of a Claude transcript row on the current rate-limit evidence.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RateLimitObservation<'a> {
+    Unchanged,
+    Cleared,
+    Reported {
+        reason: &'a str,
+        timestamp: Option<&'a Value>,
+    },
+}
+
+/// Decode rate-limit evidence using the caller's reason classifier.
+pub fn decode_rate_limit<'a>(
+    row: &'a Value,
+    is_rate_text: impl Fn(&str) -> bool,
+) -> RateLimitObservation<'a> {
+    let reason = match row.get("type").and_then(Value::as_str) {
+        Some("assistant") => match row.get("error") {
+            None | Some(Value::Null) => return RateLimitObservation::Cleared,
+            Some(Value::String(text)) if is_rate_text(text) => Some(text.as_str()),
+            Some(_) => None,
+        },
+        Some("system" | "api-request") => first_rate_string(row, 0, &is_rate_text),
+        _ => None,
+    };
+    match reason {
+        Some(reason) => RateLimitObservation::Reported {
+            reason,
+            timestamp: row.get("timestamp"),
+        },
+        None => RateLimitObservation::Unchanged,
+    }
+}
+
+fn first_rate_string<'a>(
+    value: &'a Value,
+    depth: usize,
+    is_rate_text: &impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    if depth > 4 {
+        return None;
+    }
+    match value {
+        Value::String(text) if text.len() <= 500 && is_rate_text(text) => Some(text),
+        Value::Object(map) => map.iter().find_map(|(key, child)| {
+            if matches!(
+                key.as_str(),
+                "uuid"
+                    | "sessionId"
+                    | "parentUuid"
+                    | "cwd"
+                    | "timestamp"
+                    | "requestDigest"
+                    | "shapeHash"
+                    | "id"
+            ) {
+                return None;
+            }
+            first_rate_string(child, depth + 1, is_rate_text)
+        }),
+        Value::Array(items) => items
+            .iter()
+            .take(8)
+            .find_map(|item| first_rate_string(item, depth + 1, is_rate_text)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -96,6 +164,87 @@ mod tests {
                 cache_read: None,
                 cache_write: None,
             }),
+        );
+    }
+
+    #[test]
+    fn assistant_rate_limit_uses_only_the_outer_error_and_raw_timestamp() {
+        let is_limit = |text: &str| text.starts_with("limit: ");
+        let long_reason = format!("limit: {}", "x".repeat(500));
+        let row = json!({"type": "assistant", "error": long_reason, "timestamp": null});
+        assert_eq!(
+            decode_rate_limit(&row, is_limit),
+            RateLimitObservation::Reported {
+                reason: &long_reason,
+                timestamp: Some(&Value::Null),
+            }
+        );
+        let nested_error = json!({"type": "assistant", "message": {"error": "limit: nested"}});
+        let null_error = json!({"type": "assistant", "error": null});
+        for cleared in [nested_error, null_error] {
+            assert_eq!(
+                decode_rate_limit(&cleared, is_limit),
+                RateLimitObservation::Cleared
+            );
+        }
+        for ignored in [
+            json!({"type": "assistant", "error": ["limit: array"]}),
+            json!({"type": "assistant", "error": "unrelated"}),
+            json!({"type": "Assistant", "error": "limit: mixed case"}),
+            json!({"type": "user", "error": "limit: user"}),
+        ] {
+            assert_eq!(
+                decode_rate_limit(&ignored, is_limit),
+                RateLimitObservation::Unchanged
+            );
+        }
+    }
+
+    #[test]
+    fn nested_rate_limit_respects_excluded_keys_depth_and_array_order() {
+        let is_limit = |text: &str| text.starts_with("limit: ");
+        let row = json!({
+            "type": "api-request",
+            "message": [
+                {"uuid": "limit: uuid", "sessionId": "limit: sessionId",
+                 "parentUuid": "limit: parentUuid", "cwd": "limit: cwd",
+                 "timestamp": "limit: timestamp", "requestDigest": "limit: requestDigest",
+                 "shapeHash": "limit: shapeHash", "id": {"body": "limit: id"}},
+                {"nested": {"deeper": {"body": "limit: too deep"}}},
+                {"nested": {"body": "limit: first"}},
+                "limit: later",
+            ],
+            "timestamp": 42,
+        });
+        assert_eq!(
+            decode_rate_limit(&row, is_limit),
+            RateLimitObservation::Reported {
+                reason: "limit: first",
+                timestamp: Some(&json!(42)),
+            }
+        );
+        let ninth = json!({"type": "system", "message": [
+            null, null, null, null, null, null, null, null, "limit: ninth",
+        ]});
+        assert_eq!(
+            decode_rate_limit(&ninth, is_limit),
+            RateLimitObservation::Unchanged
+        );
+    }
+
+    #[test]
+    fn nested_rate_limit_measures_the_inclusive_length_bound_in_bytes() {
+        let is_limit = |text: &str| text.starts_with("limit");
+        let bound = format!("limit {}", "é".repeat(247));
+        assert_eq!(bound.len(), 500);
+        let too_long = format!("{bound}x");
+        let row = json!({"type": "system", "message": [too_long, bound]});
+        assert_eq!(
+            decode_rate_limit(&row, is_limit),
+            RateLimitObservation::Reported {
+                reason: &bound,
+                timestamp: None,
+            }
         );
     }
 }
