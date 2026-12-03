@@ -6,10 +6,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod direct_binding;
+mod filesystem;
 
 pub use direct_binding::{
     DirectRouteBinding, LEGACY_ID_FIELDS, LEGACY_TEXT_FIELDS, LEGACY_THREAD_NAME_FIELD,
 };
+
+pub use filesystem::{SessionIndex, read_session_index, rollout_files};
 
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "codex";
