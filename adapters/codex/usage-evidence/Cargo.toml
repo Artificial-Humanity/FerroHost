@@ -1,0 +1,11 @@
+[package]
+name = "ferrohost-codex-usage-evidence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Native Codex transcript usage evidence"
+
+[dependencies]
+serde_json.workspace = true

@@ -24,6 +24,7 @@ members = [
     "adapters/codex/permission-syntax",
     "adapters/codex/route-evidence",
     "adapters/codex/terminal",
+    "adapters/codex/usage-evidence",
     "adapters/grok",
     "adapters/grok/attempt",
     "adapters/grok/mcp-target",
