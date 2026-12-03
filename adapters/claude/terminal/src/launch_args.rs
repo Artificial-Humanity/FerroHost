@@ -86,7 +86,11 @@ pub fn validate_hosted_config(
     ))
 }
 
-fn validate_session_id<'a>(raw: &'a str, operation: &str) -> Result<&'a str, VendorAdapterError> {
+/// Trim and validate the explicit session ID required by a Claude adapter operation.
+pub fn validate_session_id<'a>(
+    raw: &'a str,
+    operation: &str,
+) -> Result<&'a str, VendorAdapterError> {
     let session_id = raw.trim();
     if session_id.is_empty() {
         return Err(VendorAdapterError::MissingSessionIdentity {

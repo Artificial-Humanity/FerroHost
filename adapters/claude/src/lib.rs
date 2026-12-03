@@ -1,8 +1,9 @@
-//! Claude Code catalog, hosted launch arguments, and Doctor evidence for FerroHost.
+//! Claude Code catalog, hosted launch, session archive, and Doctor evidence for FerroHost.
 
 mod catalog;
 mod doctor;
 mod hosted_launch;
+mod session;
 
 pub use catalog::ClaudeCatalogAdapter;
 pub use doctor::{CLAUDE_HOSTED_SETTINGS, CLAUDE_MANAGED_DIR, ClaudeVersionAdapter};
@@ -15,3 +16,4 @@ pub use ferrohost_contracts::argv::{
     is_plain_model_id, positional_prompt_argument as safe_positional_prompt,
 };
 pub use hosted_launch::{build_hosted_argv, resolve_hosted_binary};
+pub use session::ClaudeSessionAdapter;

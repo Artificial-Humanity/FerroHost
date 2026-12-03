@@ -8,7 +8,7 @@ use launch_args::new_terminal_args;
 pub use launch_args::{
     CLAUDE_SUPPORTED_EFFORTS, ClaudeTerminalLaunch, build_hosted_args, build_terminal_args,
     display_name_for_persona, normalize_plain_model, plain_terminal_effort, plain_thinking_level,
-    split_window_tag, validate_hosted_config,
+    split_window_tag, validate_hosted_config, validate_session_id,
 };
 
 /// Default Claude executable name, including on Windows.
