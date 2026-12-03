@@ -5,4 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Lexical Codex transcript evidence"
+description = "Codex transcript paths and rollout route metadata"
+
+[dependencies]
+serde_json.workspace = true
