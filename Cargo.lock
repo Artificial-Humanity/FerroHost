@@ -227,7 +227,9 @@ dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-contracts",
  "ferrohost-muse-mcp-target",
+ "ferrohost-muse-model-evidence",
  "ferrohost-muse-terminal",
+ "serde_json",
  "tempfile",
 ]
 

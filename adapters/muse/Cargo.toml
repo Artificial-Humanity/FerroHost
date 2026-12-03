@@ -11,7 +11,9 @@ description = "Muse Code's FerroHost adapter"
 ferrohost-adapter-support = { path = "../support" }
 ferrohost-contracts = { path = "../../contracts" }
 ferrohost-muse-mcp-target = { path = "mcp-target" }
+ferrohost-muse-model-evidence = { path = "model-evidence" }
 ferrohost-muse-terminal = { path = "terminal" }
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
