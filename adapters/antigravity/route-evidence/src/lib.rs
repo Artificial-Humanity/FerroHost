@@ -1,5 +1,7 @@
 //! Native Antigravity route, transcript, and quota request facts.
 
+pub mod agentapi;
+
 use std::path::{Path, PathBuf};
 
 /// Canonical vendor name used in native hosted fallback session names.
