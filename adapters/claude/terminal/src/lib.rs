@@ -4,14 +4,16 @@ use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, StartupPromptRule
 
 mod context_evidence;
 mod launch_args;
+mod session_validation;
 
 pub use context_evidence::{ClaudeContextEvidence, claude_context_evidence};
 use launch_args::new_terminal_args;
 pub use launch_args::{
     CLAUDE_SUPPORTED_EFFORTS, ClaudeTerminalLaunch, build_hosted_args, build_terminal_args,
     display_name_for_persona, normalize_plain_model, plain_terminal_effort, plain_thinking_level,
-    split_window_tag, validate_hosted_config, validate_session_id,
+    split_window_tag, validate_hosted_config,
 };
+pub use session_validation::{is_valid_session_id, validate_session_id, validate_transcript_path};
 
 /// Default Claude executable name, including on Windows.
 pub const CLAUDE_BINARY: &str = "claude";

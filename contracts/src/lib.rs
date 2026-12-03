@@ -26,6 +26,7 @@ mod mcp_target;
 mod permissions;
 mod screen;
 mod session;
+mod transcript_path;
 
 pub use adapter::Adapter;
 pub use catalog::{
@@ -54,3 +55,4 @@ pub use permissions::{
 };
 pub use screen::{Screen, StartupPromptRule};
 pub use session::{PostCompactionContext, Session, TeardownOutcome, TeardownTarget};
+pub use transcript_path::validate_project_jsonl_transcript;

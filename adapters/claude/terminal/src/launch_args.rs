@@ -1,6 +1,7 @@
 use ferrohost_contracts::VendorAdapterError;
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 
+use crate::session_validation::validate_session_id;
 use crate::{CLAUDE_BINARY, REMOTE_CONTROL_ARG};
 
 /// Supported effort levels accepted by Claude.
@@ -84,38 +85,6 @@ pub fn validate_hosted_config(
         normalize_strict_model(model).map_err(invalid)?,
         normalize_strict_effort(effort).map_err(invalid)?,
     ))
-}
-
-/// Trim and validate the explicit session ID required by a Claude adapter operation.
-pub fn validate_session_id<'a>(
-    raw: &'a str,
-    operation: &str,
-) -> Result<&'a str, VendorAdapterError> {
-    let session_id = raw.trim();
-    if session_id.is_empty() {
-        return Err(VendorAdapterError::MissingSessionIdentity {
-            vendor: "claude".into(),
-            reason: format!(
-                "Claude `{operation}` requires an explicit vendor_session_id; \
-                 --continue and newest-by-mtime fallback are forbidden"
-            ),
-        });
-    }
-    if session_id.len() > 128
-        || !session_id
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
-        || !session_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(VendorAdapterError::InvalidConfig {
-            vendor: "claude".into(),
-            reason: format!("invalid Claude vendor_session_id `{session_id}` for `{operation}`"),
-        });
-    }
-    Ok(session_id)
 }
 
 /// Convert a persona ID into a capitalized name for Claude's `--name` option.
