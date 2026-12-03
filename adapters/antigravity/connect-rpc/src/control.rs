@@ -50,6 +50,39 @@ pub fn cancel_invocation(
     require_success("interrupt", response)
 }
 
+/// Delete a cascade at the caller-admitted loopback port within the supplied timeout.
+/// Accepts any successful HTTP status and leaves the response body unread.
+#[cfg(feature = "trajectory-delete")]
+pub fn delete_trajectory(
+    port: u16,
+    csrf_token: Option<&str>,
+    conversation_id: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let (procedure, body) = CascadeControlRequest::DeleteTrajectory { conversation_id }.request();
+    let url = format!("http://127.0.0.1:{port}{procedure}");
+    let cfg = ureq::config::Config::builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build();
+    let agent: ureq::Agent = cfg.into();
+    let mut req = agent
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Connect-Protocol-Version", "1");
+    if let Some(token) = csrf_token.map(str::trim).filter(|t| !t.is_empty()) {
+        req = req.header("x-codeium-csrf-token", token);
+    }
+    let resp = req.send(body.as_bytes()).map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    Ok(())
+}
+
 fn revert(
     conversation_id: &str,
     mut post: impl FnMut(&str, &str, Limits) -> Result<(u16, String, String), String>,
