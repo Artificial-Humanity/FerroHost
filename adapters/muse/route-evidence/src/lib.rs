@@ -1,6 +1,10 @@
-//! Lexical Muse transcript evidence.
+//! Lexical Muse route evidence and native prompt planning.
 
 use std::path::{Path, PathBuf};
+
+mod terminal_prompt;
+
+pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
 
 /// Session ID exported by the Muse harness.
 pub const SESSION_ID_ENV: &str = "MUSE_SESSION_ID";

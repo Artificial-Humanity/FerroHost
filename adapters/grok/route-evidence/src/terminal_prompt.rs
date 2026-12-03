@@ -2,8 +2,9 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use ferrohost_contracts::{
-    Adapter, HeadlessWireDialect, RouteEnvelope, TerminalPromptFallback, TerminalPromptMode,
-    TerminalPromptPlan, TerminalPromptRoute,
+    Adapter, HeadlessWireDialect, RouteEnvelope, TerminalPromptFallback,
+    TerminalPromptHeadlessOutput, TerminalPromptMode, TerminalPromptPlan, TerminalPromptRoute,
+    TerminalPromptSubmission,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -98,9 +99,14 @@ impl TerminalPromptRoute for GrokTerminalPromptRoute {
                 executable: PathBuf::from(
                     headless_override.unwrap_or_else(|| OsStr::new(VENDOR_ID)),
                 ),
+                output: TerminalPromptHeadlessOutput::CaptureForRetry,
             }
         };
-        Ok(TerminalPromptPlan { targets, fallback })
+        Ok(TerminalPromptPlan {
+            targets,
+            submission: TerminalPromptSubmission::TargetDefault,
+            fallback,
+        })
     }
 }
 
@@ -137,9 +143,16 @@ mod tests {
                 .plan_prompt(&route, mode, tmux, grok)
                 .unwrap();
             assert_eq!(plan.targets, expected);
+            assert_eq!(plan.submission, TerminalPromptSubmission::TargetDefault);
             match (mode, plan.fallback) {
                 (TerminalPromptMode::LiveOnly, TerminalPromptFallback::Refuse(_)) => (),
-                (TerminalPromptMode::Prompt, TerminalPromptFallback::Headless { executable }) => {
+                (
+                    TerminalPromptMode::Prompt,
+                    TerminalPromptFallback::Headless {
+                        executable,
+                        output: TerminalPromptHeadlessOutput::CaptureForRetry,
+                    },
+                ) => {
                     assert_eq!(
                         executable,
                         PathBuf::from(grok.unwrap_or_else(|| OsStr::new("grok")))
