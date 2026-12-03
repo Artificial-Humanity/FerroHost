@@ -1,4 +1,4 @@
-//! Rendering for Antigravity permission settings from selections made by the caller.
+//! Rendering for Antigravity permission arguments and settings selected by the caller.
 
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 use serde_json::{Map, Value, json};
@@ -6,6 +6,15 @@ use serde_json::{Map, Value, json};
 /// Native transports and automatic reviewer choices supported by the permission compiler.
 pub const PERMISSION_SUPPORT: NativePermissionSupport =
     NativePermissionSupport::new(&[Transport::Pty], &[AutoApproval::Native]);
+
+/// Arguments for the native accept-edits startup mode.
+pub const ACCEPT_EDITS_ARGS: &[&str] = &["--mode", "accept-edits"];
+/// Arguments for the native auto startup mode.
+pub const AUTO_ARGS: &[&str] = &["--mode", "auto"];
+/// Arguments for the native plan startup mode.
+pub const PLAN_ARGS: &[&str] = &["--mode", "plan"];
+/// Argument that bypasses native permission prompts.
+pub const BYPASS_ARGS: &[&str] = &["--dangerously-skip-permissions"];
 
 /// Render a permission entry for an exact command already validated by the caller.
 pub fn command_entry(command: &str) -> String {

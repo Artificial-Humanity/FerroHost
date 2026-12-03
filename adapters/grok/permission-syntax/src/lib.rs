@@ -6,6 +6,17 @@ use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 pub const PERMISSION_SUPPORT: NativePermissionSupport =
     NativePermissionSupport::new(&[Transport::Pty], &[AutoApproval::Native]);
 
+/// Workspace globs for Grok's settings files.
+pub const PROTECTED_SETTINGS_GLOBS: &[&str] = &[".grok/config.toml"];
+
+/// Workspace globs for Grok's tool configuration.
+pub const PROTECTED_TOOL_CONFIG_GLOBS: &[&str] = &[".grok/**", ".mcp.json"];
+
+/// Render both file-write forms. Grok has no verified folding of `Write` into `Edit`.
+pub fn write_rules(path: &str) -> [String; 2] {
+    [format!("Edit({path})"), format!("Write({path})")]
+}
+
 /// The native switch for disabling web search.
 pub const DISABLE_WEB_SEARCH: &str = "--disable-web-search";
 

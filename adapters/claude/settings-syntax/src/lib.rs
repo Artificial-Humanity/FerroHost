@@ -7,6 +7,46 @@ use serde_json::{Map, Value, json};
 pub const PERMISSION_SUPPORT: NativePermissionSupport =
     NativePermissionSupport::new(&[Transport::Pty, Transport::Print], &[AutoApproval::Native]);
 
+/// Workspace globs for Claude's settings files.
+pub const PROTECTED_SETTINGS_GLOBS: &[&str] =
+    &[".claude/settings.json", ".claude/settings.local.json"];
+
+/// Workspace globs for Claude's tool configuration.
+pub const PROTECTED_TOOL_CONFIG_GLOBS: &[&str] = &[".claude/**", ".mcp.json"];
+
+/// The native permission mode selected by the caller.
+#[derive(Clone, Copy)]
+pub enum PermissionMode {
+    Manual,
+    AcceptEdits,
+    Auto,
+    Plan,
+    BypassPermissions,
+}
+
+impl PermissionMode {
+    /// Render the mode arguments, including the required launch offer for bypass mode.
+    pub fn args(self) -> Vec<String> {
+        let value = match self {
+            Self::Manual => "manual",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Auto => "auto",
+            Self::Plan => "plan",
+            Self::BypassPermissions => "bypassPermissions",
+        };
+        let mut args = vec!["--permission-mode".to_owned(), value.to_owned()];
+        if matches!(self, Self::BypassPermissions) {
+            args.push("--allow-dangerously-skip-permissions".to_owned());
+        }
+        args
+    }
+}
+
+/// Claude matches all file-editing tools with `Edit` and ignores a separate `Write` rule.
+pub fn write_rules(path: &str) -> [String; 1] {
+    [format!("Edit({path})")]
+}
+
 /// Renders already compiled permission lists as a Claude settings document.
 ///
 /// Preserves entry order, omits empty lists, and returns `None` when every list is empty.
