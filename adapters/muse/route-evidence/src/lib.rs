@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// Session ID exported by the Muse harness.
+pub const SESSION_ID_ENV: &str = "MUSE_SESSION_ID";
+
 const SESSION_TRANSCRIPT: &str = "session.jsonl";
 
 /// Return the default Muse session root under the given home.

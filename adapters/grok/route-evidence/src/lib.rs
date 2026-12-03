@@ -2,6 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// Session ID exported by the Grok harness.
+pub const SESSION_ID_ENV: &str = "GROK_SESSION_ID";
+
 /// Return the default Usage discovery root with its legacy lexical spelling.
 pub fn usage_transcript_root(home: &Path) -> PathBuf {
     home.join(".grok/sessions")

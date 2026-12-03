@@ -2,6 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
+/// Environment marker naming the Codex sandbox.
+pub const SANDBOX_ENV: &str = "CODEX_SANDBOX";
+
+/// Thread ID exported by the Codex harness.
+pub const THREAD_ID_ENV: &str = "CODEX_THREAD_ID";
+
 /// Return the default Usage discovery root with its legacy lexical spelling.
 pub fn usage_transcript_root(home: &Path) -> PathBuf {
     home.join(".codex/sessions")

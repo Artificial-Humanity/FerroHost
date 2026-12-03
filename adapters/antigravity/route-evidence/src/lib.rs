@@ -7,6 +7,21 @@ pub const VENDOR_ID: &str = "antigravity";
 
 const LEGACY_NAME: &str = "agy";
 
+/// Environment marker set by the Antigravity harness.
+pub const AGENT_ENV: &str = "ANTIGRAVITY_AGENT";
+
+/// Conversation ID exported to an Antigravity session's subprocesses.
+pub const CONVERSATION_ID_ENV: &str = "ANTIGRAVITY_CONVERSATION_ID";
+
+/// Native language-server address.
+pub const LS_ADDRESS_ENV: &str = "ANTIGRAVITY_LS_ADDRESS";
+
+/// Native language-server CSRF token.
+pub const CSRF_TOKEN_ENV: &str = "ANTIGRAVITY_CSRF_TOKEN";
+
+/// Native agent API executable path.
+pub const AGENTAPI_EXE_ENV: &str = "ANTIGRAVITY_AGENTAPI_EXE";
+
 /// Native language-server procedures used to read account quota.
 pub enum QuotaRpc {
     Summary,

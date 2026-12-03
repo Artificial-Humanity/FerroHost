@@ -5,6 +5,15 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+/// Environment marker set by the Claude Code harness.
+pub const CLI_MARKER_ENV: &str = "CLAUDECODE";
+
+/// Session ID exported by the Claude Code harness.
+pub const SESSION_ID_ENV: &str = "CLAUDE_SESSION_ID";
+
+/// Native messaging socket path.
+pub const MESSAGING_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
+
 /// Return the default Usage discovery root with its legacy lexical spelling.
 pub fn usage_transcript_root(home: &Path) -> PathBuf {
     home.join(".claude/projects")
