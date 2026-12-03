@@ -15,6 +15,7 @@
 //! [`CatalogContext`].
 
 mod adapter;
+pub mod argv;
 mod catalog;
 mod doctor;
 mod error;
@@ -40,7 +41,8 @@ pub use error::VendorAdapterError;
 pub use identity::AdapterIdentityBinding;
 pub use launch::{
     AttachOrResumeRequest, Launch, LaunchPrerequisiteRefusal, LaunchSignInIssue, LaunchSpec,
-    VendorDaemonLaunchEvidence, VendorLaunchOptions, VendorLaunchPlan, VendorLaunchRequest,
+    TerminalLaunch, VendorDaemonLaunchEvidence, VendorLaunchOptions, VendorLaunchPlan,
+    VendorLaunchRequest,
 };
 pub use permissions::{AutoApproval, Posture, RulePreset, SandboxChoice, UnenforcedDefaults};
 pub use screen::{Screen, StartupPromptRule};

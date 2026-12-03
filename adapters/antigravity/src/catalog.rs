@@ -11,8 +11,8 @@ const BUILT_IN_MODELS: [&str; 5] = [
     MEDIUM_ONLY_MODEL,
 ];
 
-const MEDIUM_ONLY_MODEL: &str = "gpt-oss-120b";
-const DEFAULT_EFFORT: &str = "medium";
+pub(super) const MEDIUM_ONLY_MODEL: &str = "gpt-oss-120b";
+pub(super) const DEFAULT_EFFORT: &str = "medium";
 const EFFORTS: [(&str, &str); 3] = [("low", "Low"), (DEFAULT_EFFORT, "Medium"), ("high", "High")];
 
 /// The Antigravity model catalog compiled into the adapter. The application supplies permissions.
@@ -65,7 +65,7 @@ fn built_in_model(id: &str) -> ModelOption {
     }
 }
 
-fn is_effort(value: &str) -> bool {
+pub(super) fn is_effort(value: &str) -> bool {
     EFFORTS.iter().any(|&(effort, _)| effort == value)
 }
 
