@@ -22,6 +22,73 @@ pub const CSRF_TOKEN_ENV: &str = "ANTIGRAVITY_CSRF_TOKEN";
 /// Native agent API executable path.
 pub const AGENTAPI_EXE_ENV: &str = "ANTIGRAVITY_AGENTAPI_EXE";
 
+/// The current Antigravity CLI log basename.
+pub const CURRENT_CLI_LOG: &str = "cli.log";
+/// The directory of rotated Antigravity CLI logs.
+pub const CLI_LOG_DIR: &str = "log";
+
+/// Match the basename of a rotated CLI log without accessing the filesystem.
+pub fn is_timestamped_cli_log(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("cli-") && name.ends_with(".log"))
+}
+
+/// Parse a local language-server address as a port, without making a connection.
+/// Accepts bare ports, empty hosts, IPv4 or IPv6 loopback, and localhost.
+pub fn loopback_ls_port(addr: &str) -> Option<u16> {
+    let addr = addr.trim();
+    if addr.is_empty() {
+        return None;
+    }
+    let (host, port_src) = if let Some(rest) = addr.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        (format!("[{host}]"), after.strip_prefix(':')?)
+    } else if let Some((host, port)) = addr.rsplit_once(':') {
+        (host.to_string(), port)
+    } else {
+        (String::new(), addr)
+    };
+    let host = host.trim().to_ascii_lowercase();
+    if !matches!(host.as_str(), "" | "127.0.0.1" | "localhost" | "[::1]") {
+        return None;
+    }
+    let digits: String = port_src
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The language-server HTTP ports a log names, newest first, that were not shut down: ports
+/// logged before the last `Language server shutting down` line belong to servers that exited,
+/// so a log that ends in a shutdown yields none. HTTPS (gRPC) listeners are not the endpoint.
+pub fn live_http_ports(log_text: &str) -> Vec<String> {
+    const LISTENING: &str = "Language server listening on random port at ";
+    let mut ports = Vec::new();
+    for line in log_text.lines() {
+        if line.contains("Language server shutting down") {
+            ports.clear();
+        } else if !line.contains("for HTTPS")
+            && let Some(idx) = line.find(LISTENING)
+        {
+            let port: String = line[idx + LISTENING.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !port.is_empty() {
+                ports.push(port);
+            }
+        }
+    }
+    ports.reverse();
+    ports
+}
+
 /// Native route values observed in one process environment. The caller supplies
 /// the checks for whether an address or executable can be used.
 #[derive(Default)]
@@ -137,6 +204,53 @@ pub use compact_transcript_path as host_fallback_transcript_path;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_language_server_addresses_keep_their_lexical_port_rules() {
+        for (address, port) in [
+            (" 4242 ", 4242),
+            ("LOCALHOST : 42 (HTTP)", 42),
+            (":42", 42),
+            ("127.0.0.1:42", 42),
+            ("[::1]:42", 42),
+            ("localhost:0", 0),
+        ] {
+            assert_eq!(loopback_ls_port(address), Some(port), "{address}");
+        }
+        for address in [
+            "",
+            "127.0.0.2:42",
+            "192.0.2.1:42",
+            "[::]:42",
+            "[::1]42",
+            "localhost:65536",
+            "localhost:+42",
+        ] {
+            assert_eq!(loopback_ls_port(address), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn cli_log_evidence_preserves_candidate_spelling_and_order() {
+        assert_eq!(CURRENT_CLI_LOG, "cli.log");
+        assert_eq!(CLI_LOG_DIR, "log");
+        assert!(is_timestamped_cli_log(Path::new("log/cli-.log")));
+        assert!(is_timestamped_cli_log(Path::new("log/cli-2026.12.log")));
+        assert!(!is_timestamped_cli_log(Path::new("cli.log")));
+        assert!(!is_timestamped_cli_log(Path::new("log/cli-2026.LOG")));
+        assert!(!is_timestamped_cli_log(Path::new("log/cli-2026.log.old")));
+
+        let log = concat!(
+            "Language server listening on random port at 111 for HTTP\n",
+            "Language server shutting down Language server listening on random port at 222\n",
+            "Language server listening on random port at 333 for HTTPS\n",
+            "Language server listening on random port at 00044 for HTTP\n",
+            "INFO Language server listening on random port at 65536 trailing\n",
+            "Language server listening on random port at 00044\n",
+            "Language server listening on random port at +555\n",
+        );
+        assert_eq!(live_http_ports(log), ["00044", "65536", "00044"]);
+    }
 
     #[test]
     fn process_route_evidence_keeps_the_first_usable_raw_values() {

@@ -52,6 +52,15 @@ pub struct ModelConfig {
     default_placeholder: Option<String>,
 }
 
+fn default_model_placeholder(config: &Value) -> Option<String> {
+    non_empty_str(config.pointer("/defaultOverrideModelConfig/modelOrAlias/model"))
+}
+
+/// Parse the default model placeholder, even when the response lists no selectable models.
+pub fn parse_default_plan_model(body: &str) -> Option<String> {
+    default_model_placeholder(&serde_json::from_str(body).ok()?)
+}
+
 /// Parse a `GetCascadeModelConfigData` response. `None` when it is not JSON or lists no model.
 pub fn parse_model_config(body: &str) -> Option<ModelConfig> {
     let val: Value = serde_json::from_str(body).ok()?;
@@ -72,9 +81,7 @@ pub fn parse_model_config(body: &str) -> Option<ModelConfig> {
     }
     Some(ModelConfig {
         models,
-        default_placeholder: non_empty_str(
-            val.pointer("/defaultOverrideModelConfig/modelOrAlias/model"),
-        ),
+        default_placeholder: default_model_placeholder(&val),
     })
 }
 
