@@ -14,6 +14,9 @@ pub use direct_binding::{
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "codex";
 
+/// Prefix accepted before a native ID in legacy session lookups.
+pub const LEGACY_SESSION_ID_PREFIX: &str = "codex-";
+
 /// Native payload of a persisted Codex route. The envelope carries the thread ID.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

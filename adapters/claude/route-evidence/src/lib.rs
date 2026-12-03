@@ -14,6 +14,9 @@ pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socke
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "claude";
 
+/// Prefix accepted before a native ID in legacy session lookups.
+pub const LEGACY_SESSION_ID_PREFIX: &str = "claude-";
+
 /// Native payload of a persisted Claude route. The envelope carries the session ID.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
