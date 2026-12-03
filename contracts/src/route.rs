@@ -19,3 +19,22 @@ impl<P> fmt::Debug for RouteEnvelope<P> {
         f.write_str("RouteEnvelope(<redacted>)")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RouteEnvelope;
+
+    #[test]
+    fn debug_redacts_route_fields() {
+        let envelope = RouteEnvelope {
+            vendor: "test-vendor-sentinel".into(),
+            native_id: Some("test-native-id-sentinel".into()),
+            payload: "test-payload-sentinel",
+        };
+        let debug = format!("{envelope:?}");
+
+        assert!(!debug.contains("test-vendor-sentinel"));
+        assert!(!debug.contains("test-native-id-sentinel"));
+        assert!(!debug.contains("test-payload-sentinel"));
+    }
+}
