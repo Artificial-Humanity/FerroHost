@@ -15,12 +15,31 @@ pub enum TerminalPromptMode {
 /// The adapter's choice when none of its terminal targets is reachable.
 pub enum TerminalPromptFallback {
     Refuse(&'static str),
-    Headless { executable: PathBuf },
+    Headless {
+        executable: PathBuf,
+        output: TerminalPromptHeadlessOutput,
+    },
+}
+
+/// How Wire observes the result of a headless turn.
+pub enum TerminalPromptHeadlessOutput {
+    /// Discard native output and use only the process exit status.
+    StatusOnly { diagnostic_label: &'static str },
+    /// Capture output for diagnostics and let the dialect classify stderr for one retry.
+    CaptureForRetry,
+}
+
+/// Composer verification for a prompt sent to a live terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalPromptSubmission {
+    TargetDefault,
+    RuledComposer,
 }
 
 /// Ordered terminal hints and fallback policy. Wire probes and authorizes delivery.
 pub struct TerminalPromptPlan {
     pub targets: Vec<String>,
+    pub submission: TerminalPromptSubmission,
     pub fallback: TerminalPromptFallback,
 }
 
