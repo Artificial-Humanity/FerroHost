@@ -85,6 +85,8 @@ use ferrohost_contracts::{
 
 use http::FetchError;
 
+type FetchModels = fn(&str, Duration) -> Result<Vec<u8>, FetchError>;
+
 /// The catalog vendor id.
 const VENDOR: &str = "local";
 
@@ -195,7 +197,7 @@ impl Probe {
 
 /// Ask every engine for its models, in parallel, each request bounded by the context deadline
 /// and [`ENGINE_TIMEOUT`]. `Err(Transport)` only when the deadline has already passed.
-fn probe(cx: &CatalogContext<'_>) -> Result<Probe, VendorAdapterError> {
+fn probe(cx: &CatalogContext<'_>, fetch: FetchModels) -> Result<Probe, VendorAdapterError> {
     let remaining = cx.remaining();
     if remaining.is_zero() {
         return Err(VendorAdapterError::Transport {
@@ -216,7 +218,7 @@ fn probe(cx: &CatalogContext<'_>) -> Result<Probe, VendorAdapterError> {
                 let inline = target.clone();
                 let handle = std::thread::Builder::new()
                     .name(format!("fl-catalog-{}", engine.id()))
-                    .spawn_scoped(scope, move || ask(engine, target, timeout))
+                    .spawn_scoped(scope, move || ask(engine, target, timeout, fetch))
                     .map_err(|_| inline);
                 (engine, handle)
             })
@@ -228,7 +230,7 @@ fn probe(cx: &CatalogContext<'_>) -> Result<Probe, VendorAdapterError> {
                     Ok(handle) => handle
                         .join()
                         .unwrap_or(EngineOutcome::Failed("failed unexpectedly")),
-                    Err(target) => ask(engine, target, timeout),
+                    Err(target) => ask(engine, target, timeout, fetch),
                 };
                 (engine, outcome)
             })
@@ -238,12 +240,17 @@ fn probe(cx: &CatalogContext<'_>) -> Result<Probe, VendorAdapterError> {
 }
 
 /// One engine request and the parse of its answer.
-fn ask(engine: Engine, target: Result<BaseUrl, &'static str>, timeout: Duration) -> EngineOutcome {
+fn ask(
+    engine: Engine,
+    target: Result<BaseUrl, &'static str>,
+    timeout: Duration,
+    fetch: FetchModels,
+) -> EngineOutcome {
     let base = match target {
         Ok(base) => base,
         Err(var) => return EngineOutcome::Misconfigured(var),
     };
-    let bytes = match http::get(&base.join(engine.models_path()), timeout) {
+    let bytes = match fetch(&base.join(engine.models_path()), timeout) {
         Ok(bytes) => bytes,
         Err(FetchError::NotRunning) => return EngineOutcome::Down,
         Err(FetchError::HostNotFound) => {
@@ -329,11 +336,7 @@ impl Catalog for LocalCatalogAdapter {
     }
 
     fn catalog(&self, cx: &CatalogContext<'_>) -> Result<VendorCatalog, VendorAdapterError> {
-        let (catalog, report) = Self::assemble(probe(cx)?)?;
-        if let Some(report_parse) = self.report_parse {
-            report_parse(&report);
-        }
-        Ok(catalog)
+        self.catalog_with_fetch(cx, http::get)
     }
 
     /// Nothing is read from files: the models come from the engines' HTTP answers.
@@ -343,6 +346,18 @@ impl Catalog for LocalCatalogAdapter {
 }
 
 impl LocalCatalogAdapter {
+    fn catalog_with_fetch(
+        &self,
+        cx: &CatalogContext<'_>,
+        fetch: FetchModels,
+    ) -> Result<VendorCatalog, VendorAdapterError> {
+        let (catalog, report) = Self::assemble(probe(cx, fetch)?)?;
+        if let Some(report_parse) = self.report_parse {
+            report_parse(&report);
+        }
+        Ok(catalog)
+    }
+
     /// The catalog (or the error) for the engines' outcomes, and what was left out. See the
     /// module documentation for the rules.
     fn assemble(probe: Probe) -> Result<(VendorCatalog, ParseReport), VendorAdapterError> {
