@@ -57,22 +57,33 @@
 //! choices when composing the catalog.
 
 mod http;
-pub mod lemonade;
-pub mod ollama;
+/// Settings and launchable model IDs for the Lemonade engine.
+pub mod lemonade {
+    pub use ferrohost_adapter_lemonade::{
+        DEFAULT_HOST, DEFAULT_PORT, HOST_VARS, PORT_VARS, launchable,
+    };
+    pub(crate) use ferrohost_adapter_lemonade::{
+        ENGINE, LABEL, MODELS_PATH, endpoint, parse_models,
+    };
+}
+
+/// Settings and launchable model IDs for the Ollama engine.
+pub mod ollama {
+    pub use ferrohost_adapter_ollama::{DEFAULT_PORT, HOST_VAR, launchable};
+    pub(crate) use ferrohost_adapter_ollama::{ENGINE, LABEL, MODELS_PATH, endpoint, parse_models};
+}
 
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
-use ferrohost_adapter_support::catalog::{
-    ModelList, ParseError, ParseReport, SkipReason, SkippedRow, trimmed_id,
-};
+use ferrohost_adapter_support::catalog::{ModelList, ParseError, ParseReport};
+use ferrohost_adapter_support::local_catalog::BaseUrl;
 use ferrohost_contracts::{
     Adapter, AdapterDescriptor, Catalog, CatalogContext, CatalogSource, ColourToken, ModelOption,
     Provenance, VendorAdapterError, VendorCatalog,
 };
-use serde_json::Value;
 
-use http::{BaseUrl, FetchError};
+use http::FetchError;
 
 /// The catalog vendor id.
 const VENDOR: &str = "local";
@@ -112,7 +123,7 @@ impl Engine {
     /// The engine address, or the name of the setting that is not usable.
     fn endpoint(self, cx: &CatalogContext<'_>) -> Result<BaseUrl, &'static str> {
         match self {
-            Self::Ollama => ollama::endpoint(cx).map_err(|()| ollama::HOST_VAR),
+            Self::Ollama => ollama::endpoint(cx),
             Self::Lemonade => lemonade::endpoint(cx),
         }
     }
@@ -269,46 +280,6 @@ fn ask(engine: Engine, target: Result<BaseUrl, &'static str>, timeout: Duration)
             .filter(|name| engine.launchable(name))
             .collect(),
     )
-}
-
-fn parse_json(bytes: &[u8]) -> Result<Value, ParseError> {
-    serde_json::from_slice(bytes).map_err(|error| ParseError::InvalidJson(error.classify()))
-}
-
-/// The ids in `rows` that `field` gives, trimmed, sorted and without repeats, by the
-/// [`trimmed_id`] rules. Rows that `hidden` selects are left out and counted as hidden; rows
-/// without a usable id and repeats are skipped and counted.
-fn model_ids<'a>(
-    rows: &'a [Value],
-    field: impl Fn(&'a Value) -> Option<&'a Value>,
-    hidden: impl Fn(&Value) -> bool,
-    report: &mut ParseReport,
-) -> BTreeSet<String> {
-    let mut ids = BTreeSet::new();
-    for (index, row) in rows.iter().enumerate() {
-        let id = if !row.is_object() {
-            Err(SkipReason::NotAnObject)
-        } else if hidden(row) {
-            report.hidden_rows += 1;
-            continue;
-        } else {
-            trimmed_id(field(row).and_then(Value::as_str))
-        };
-        let reason = match id {
-            Ok(id) if ids.contains(&id) => SkipReason::DuplicateId(id),
-            Ok(id) => {
-                ids.insert(id);
-                continue;
-            }
-            Err(reason) => reason,
-        };
-        report.skipped_rows.push(SkippedRow {
-            file: None,
-            index,
-            reason,
-        });
-    }
-    ids
 }
 
 /// The `local` [`Catalog`]: Ollama and Lemonade models, asked live. See the module

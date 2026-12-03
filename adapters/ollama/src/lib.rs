@@ -7,20 +7,20 @@
 use std::collections::BTreeSet;
 
 use ferrohost_adapter_support::catalog::{ParseError, ParseReport};
+use ferrohost_adapter_support::local_catalog::{
+    BaseUrl, model_ids, parse_host, parse_json, parse_port,
+};
 use ferrohost_contracts::CatalogContext;
 use serde_json::Value;
 
-use super::http::{BaseUrl, parse_host, parse_port};
-use super::{model_ids, parse_json};
-
 /// The id prefix of Ollama models in the `local` catalog, and the `fl-wire` launch vendor id.
-pub(super) const ENGINE: &str = "ollama";
+pub const ENGINE: &str = "ollama";
 
 /// The engine name in model labels and error messages.
-pub(super) const LABEL: &str = "Ollama";
+pub const LABEL: &str = "Ollama";
 
 /// The model list: `{"models":[{"name":"llama3.2:latest","model":"llama3.2:latest",...}]}`.
-pub(super) const MODELS_PATH: &str = "/api/tags";
+pub const MODELS_PATH: &str = "/api/tags";
 
 /// The setting that the `ollama` CLI reads for its server address.
 pub const HOST_VAR: &str = "OLLAMA_HOST";
@@ -29,11 +29,11 @@ pub const HOST_VAR: &str = "OLLAMA_HOST";
 pub const DEFAULT_PORT: u16 = 11434;
 
 /// The server address a launch reaches: `OLLAMA_HOST` if set, else `http://127.0.0.1:11434`.
-/// `Err` when the setting is not valid UTF-8 or not an address [`parse_ollama_host`] accepts.
-pub(super) fn endpoint(cx: &CatalogContext<'_>) -> Result<BaseUrl, ()> {
+/// `Err` names the setting when it is not valid UTF-8 or is not a usable address.
+pub fn endpoint(cx: &CatalogContext<'_>) -> Result<BaseUrl, &'static str> {
     match cx.var(HOST_VAR) {
         None => Ok(default_endpoint()),
-        Some(raw) => raw.to_str().and_then(parse_ollama_host).ok_or(()),
+        Some(raw) => raw.to_str().and_then(parse_ollama_host).ok_or(HOST_VAR),
     }
 }
 
@@ -46,7 +46,7 @@ fn default_endpoint() -> BaseUrl {
 /// with `https://` port 443; an empty host or `0.0.0.0` is the loopback address; a path is a
 /// prefix (for a reverse proxy). Stricter than the CLI: another scheme, a bare IPv6 address,
 /// userinfo, a query, a fragment or a bad port is refused (`None`), not guessed.
-pub(super) fn parse_ollama_host(text: &str) -> Option<BaseUrl> {
+fn parse_ollama_host(text: &str) -> Option<BaseUrl> {
     let text = text.trim().trim_matches(['"', '\'']).trim();
     if text.is_empty() {
         return Some(default_endpoint());
@@ -111,7 +111,7 @@ fn split_host_port(text: &str) -> Option<(&str, Option<&str>)> {
 /// The model names in an `/api/tags` answer, sorted and without repeats. A row's name is its
 /// `name`, or its `model` when `name` is missing. Rows without a usable name are skipped and
 /// counted in `report`. An answer that is not an object with a `models` list is an error.
-pub(super) fn parse_models(
+pub fn parse_models(
     bytes: &[u8],
     report: &mut ParseReport,
 ) -> Result<BTreeSet<String>, ParseError> {

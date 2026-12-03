@@ -1,8 +1,6 @@
-//! The HTTP plumbing that the local engine modules share: an engine address read from a setting,
-//! and one bounded `GET` of a model list.
+//! One bounded HTTP `GET` of a local engine's model list.
 
 use std::io::{ErrorKind, Read};
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use ferrohost_adapter_support::cache::MAX_CACHE_FILE_BYTES;
@@ -13,78 +11,6 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 /// ([`MAX_CACHE_FILE_BYTES`]). A larger answer is an error, so a broken
 /// or hostile engine cannot make the Hub hold a large buffer.
 pub(super) const MAX_RESPONSE_BYTES: u64 = MAX_CACHE_FILE_BYTES;
-
-/// Where an engine listens: `http` or `https`, a host, a port and an optional path prefix.
-/// Built only by the engine modules from their settings; never holds userinfo, a query or a
-/// fragment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct BaseUrl {
-    pub(super) https: bool,
-    /// A DNS name (lowercase), an IPv4 address, or an IPv6 address in brackets.
-    pub(super) host: String,
-    pub(super) port: u16,
-    /// Empty, or a path that starts with `/` and does not end with one.
-    pub(super) path: String,
-}
-
-impl BaseUrl {
-    pub(super) fn http(host: String, port: u16) -> Self {
-        Self {
-            https: false,
-            host,
-            port,
-            path: String::new(),
-        }
-    }
-
-    /// The URL of `path` (which starts with `/`) on this engine.
-    pub(super) fn join(&self, path: &str) -> String {
-        let scheme = if self.https { "https" } else { "http" };
-        format!("{scheme}://{}:{}{}{path}", self.host, self.port, self.path)
-    }
-}
-
-/// A host as an engine setting names it: a DNS name, an IPv4 address, or an IPv6 address in
-/// brackets. The unspecified addresses `0.0.0.0` and `[::]` (an engine's "listen on every
-/// interface" setting) become the loopback address, where the engine's own client connects.
-/// `None` for anything else (a bare IPv6 address, userinfo, a path, spaces).
-pub(super) fn parse_host(text: &str) -> Option<String> {
-    if let Some(inner) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
-        let ip: Ipv6Addr = inner.parse().ok()?;
-        let ip = if ip.is_unspecified() {
-            Ipv6Addr::LOCALHOST
-        } else {
-            ip
-        };
-        return Some(format!("[{ip}]"));
-    }
-    if let Ok(ip) = text.parse::<Ipv4Addr>() {
-        let ip = if ip.is_unspecified() {
-            Ipv4Addr::LOCALHOST
-        } else {
-            ip
-        };
-        return Some(ip.to_string());
-    }
-    let label_ok = |label: &str| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    };
-    (text.len() <= 253 && text.split('.').all(label_ok)).then(|| text.to_ascii_lowercase())
-}
-
-/// A TCP port written in decimal: 1 to 65535.
-pub(super) fn parse_port(text: &str) -> Option<u16> {
-    if text.is_empty() || text.len() > 5 || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse::<u16>().ok().filter(|&port| port != 0)
-}
 
 /// Why a model-list request gave no usable bytes. Carries no response content.
 ///
@@ -240,46 +166,6 @@ fn classify(error: ureq::Error) -> FetchError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn hosts_are_names_or_addresses_and_unspecified_means_loopback() {
-        for (text, host) in [
-            ("127.0.0.1", "127.0.0.1"),
-            ("0.0.0.0", "127.0.0.1"),
-            ("[::]", "[::1]"),
-            ("[::1]", "[::1]"),
-            ("[fe80::1]", "[fe80::1]"),
-            ("LocalHost", "localhost"),
-            ("gpu-box.lan", "gpu-box.lan"),
-        ] {
-            assert_eq!(parse_host(text).as_deref(), Some(host), "{text}");
-        }
-        for bad in [
-            "",
-            "::1",
-            "user@host",
-            "host/path",
-            "host name",
-            "-host",
-            "host-",
-            "a..b",
-            "[nothex]",
-            "host\n",
-            "höst",
-        ] {
-            assert_eq!(parse_host(bad), None, "{bad:?}");
-        }
-        assert_eq!(parse_host(&"a".repeat(64)), None);
-    }
-
-    #[test]
-    fn ports_are_decimal_and_nonzero() {
-        assert_eq!(parse_port("11434"), Some(11434));
-        assert_eq!(parse_port("65535"), Some(65535));
-        for bad in ["", "0", "65536", "+80", "-1", "8o", "000080"] {
-            assert_eq!(parse_port(bad), None, "{bad:?}");
-        }
-    }
-
     /// Only a clear "no" from the network means "not running"; an unknown host name, silence
     /// and a broken connection are failures.
     #[test]
@@ -375,17 +261,5 @@ mod tests {
         let slow = resolve(|| ureq::Error::Timeout(ureq::Timeout::Global));
         assert!(matches!(slow, ureq::Error::Timeout(_)), "{slow:?}");
         assert_eq!(classify(slow), FetchError::TimedOut);
-    }
-
-    #[test]
-    fn join_builds_the_engine_url() {
-        let mut base = BaseUrl::http("127.0.0.1".into(), 11434);
-        assert_eq!(base.join("/api/tags"), "http://127.0.0.1:11434/api/tags");
-        base.https = true;
-        base.path = "/ollama".into();
-        assert_eq!(
-            base.join("/api/tags"),
-            "https://127.0.0.1:11434/ollama/api/tags"
-        );
     }
 }

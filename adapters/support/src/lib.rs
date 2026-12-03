@@ -2,4 +2,5 @@
 
 pub mod cache;
 pub mod catalog;
+pub mod local_catalog;
 pub mod settings;

@@ -12,20 +12,20 @@ use std::collections::BTreeSet;
 use std::net::Ipv6Addr;
 
 use ferrohost_adapter_support::catalog::{ParseError, ParseReport};
+use ferrohost_adapter_support::local_catalog::{
+    BaseUrl, model_ids, parse_host, parse_json, parse_port,
+};
 use ferrohost_contracts::CatalogContext;
 use serde_json::Value;
 
-use super::http::{BaseUrl, parse_host, parse_port};
-use super::{model_ids, parse_json};
-
 /// The id prefix of Lemonade models in the `local` catalog, and the `fl-wire` launch vendor id.
-pub(super) const ENGINE: &str = "lemonade";
+pub const ENGINE: &str = "lemonade";
 
 /// The engine name in model labels and error messages.
-pub(super) const LABEL: &str = "Lemonade";
+pub const LABEL: &str = "Lemonade";
 
 /// The model list: `{"data":[{"id":"Qwen3-8B-GGUF","labels":["reasoning"],"downloaded":true}]}`.
-pub(super) const MODELS_PATH: &str = "/v1/models";
+pub const MODELS_PATH: &str = "/v1/models";
 
 /// The host settings, in the order the launch reads them.
 pub const HOST_VARS: [&str; 2] = ["FL_LEMONADE_HOST", "LEMONADE_HOST"];
@@ -57,7 +57,7 @@ const NON_CHAT_LABELS: [&str; 10] = [
 
 /// The server address a launch reaches. `Err` names the setting that is not a usable host or
 /// port. A setting that is blank or not UTF-8 is skipped, as the launch skips it.
-pub(super) fn endpoint(cx: &CatalogContext<'_>) -> Result<BaseUrl, &'static str> {
+pub fn endpoint(cx: &CatalogContext<'_>) -> Result<BaseUrl, &'static str> {
     let host = match setting(cx, &HOST_VARS) {
         None => DEFAULT_HOST.to_owned(),
         Some((var, text)) => parse_lemonade_host(&text).ok_or(var)?,
@@ -91,7 +91,7 @@ fn setting(cx: &CatalogContext<'_>, vars: &[&'static str]) -> Option<(&'static s
 /// marks `"downloaded": false`, and models with only non-chat labels ([`NON_CHAT_LABELS`]), are
 /// left out and counted as hidden. Rows without a usable `id` are skipped and counted. An
 /// answer that is not an object with a `data` list is an error.
-pub(super) fn parse_models(
+pub fn parse_models(
     bytes: &[u8],
     report: &mut ParseReport,
 ) -> Result<BTreeSet<String>, ParseError> {
