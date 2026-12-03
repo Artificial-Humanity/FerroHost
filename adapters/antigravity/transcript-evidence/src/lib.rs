@@ -1,6 +1,10 @@
-//! Native Antigravity display-text, step-index, and usage evidence.
+//! Native Antigravity transcript text, hydration, step-index, and usage evidence.
 
 use serde_json::Value;
+
+mod hydration;
+
+pub use hydration::{has_truncation_marker, hydrate_truncated_turns};
 
 /// What the native wrappers indicate about the unwrapped text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +248,59 @@ impl StepSequence {
     }
 }
 
+/// Return the latest positive planner context count in the current step segment.
+pub fn latest_planner_context_tokens(raw: &str) -> Option<u64> {
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut steps = StepSequence::default();
+    let mut segment_start = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if steps.observe(&val).is_some_and(|step| step.rewound) {
+            segment_start = index;
+        }
+    }
+
+    let mut latest = None;
+    for line in lines.iter().skip(segment_start) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.contains("PLANNER_RESPONSE") {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if val.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
+            continue;
+        }
+        let used_tokens = context_token_count(val.get("input_tokens"))
+            .saturating_add(context_token_count(val.get("cache_read_tokens")))
+            .saturating_add(context_token_count(val.get("output_tokens")));
+        if used_tokens > 0 {
+            latest = Some(used_tokens);
+        }
+    }
+    latest
+}
+
+fn context_token_count(value: Option<&Value>) -> u64 {
+    // Preserve the numeric conversion used by the transcript context display.
+    value
+        .and_then(|value| {
+            value
+                .as_f64()
+                .or_else(|| value.as_i64().map(|n| n as f64))
+                .or_else(|| value.as_u64().map(|n| n as f64))
+        })
+        .map(|n| n.max(0.0) as u64)
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +392,34 @@ mod tests {
                     if has_token_fields == expected
             ));
         }
+    }
+
+    #[test]
+    fn planner_context_tokens_keep_native_numeric_and_row_rules() {
+        let raw = concat!(
+            r#"{"step_index":3,"type":"PLANNER_RESPONSE","input_tokens":9007199254740993}"#,
+            "\n",
+            r#"{"step_index":4,"type":"PLANNER_RESPONSE","input_tokens":-80,"cache_read_tokens":4.9,"output_tokens":3.9,"cache_write_tokens":400}"#,
+            "\n",
+            r#"{"step_index":4,"type":"PLANNER_RESPONSE","input_tokens":"100","output_tokens":0.9,"cache_write_tokens":100}"#,
+            "\n",
+            r#"{"step_index":5,"type":"planner_response","content":"PLANNER_RESPONSE","input_tokens":200}"#,
+            "\n",
+            r#"{"step_index":6,"type":"PLANNER_RESPONS\u0045","input_tokens":200}"#,
+            "\n",
+            "{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":\n",
+        );
+        assert_eq!(latest_planner_context_tokens(raw), Some(7));
+        assert_eq!(
+            latest_planner_context_tokens(raw.lines().next().unwrap()),
+            Some(9_007_199_254_740_992)
+        );
+
+        let overflow = r#"{"type":"PLANNER_RESPONSE","input_tokens":1e25,"cache_read_tokens":2,"output_tokens":9}"#;
+        assert_eq!(latest_planner_context_tokens(overflow), Some(u64::MAX));
+
+        let rewind = format!("{raw}{{\"step_index\":1,\"type\":\"USER_INPUT\"}}\n");
+        assert_eq!(latest_planner_context_tokens(&rewind), None);
     }
 
     #[test]

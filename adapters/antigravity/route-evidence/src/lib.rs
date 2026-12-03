@@ -218,6 +218,18 @@ pub fn compact_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
 
 pub use compact_transcript_path as host_fallback_transcript_path;
 
+/// Recognize legacy compact transcript paths by their lossy slash or backslash spelling.
+pub fn is_compact_transcript(path: &Path) -> bool {
+    let lossy = path.to_string_lossy();
+    lossy.contains(".system_generated/logs/transcript.jsonl")
+        || lossy.contains(".system_generated\\logs\\transcript.jsonl")
+}
+
+/// Name the full transcript beside a compact transcript without accessing the filesystem.
+pub fn full_transcript_path(compact: &Path) -> PathBuf {
+    compact.with_file_name("transcript_full.jsonl")
+}
+
 /// Match either native CLI basename using exact case.
 pub fn is_cli_basename(basename: &str) -> bool {
     matches!(basename, LEGACY_NAME | VENDOR_ID)
@@ -334,6 +346,53 @@ mod tests {
                 id
             );
         }
+    }
+
+    #[test]
+    fn compact_transcript_recognition_matches_legacy_path_substrings() {
+        for path in [
+            "session/.system_generated/logs/transcript.jsonl",
+            "session/x.system_generated/logs/transcript.jsonl.backup",
+            r"session\.system_generated\logs\transcript.jsonl",
+        ] {
+            assert!(is_compact_transcript(Path::new(path)), "{path}");
+        }
+        for path in [
+            "transcript.jsonl",
+            "session/.system_generated/logs/transcript_full.jsonl",
+            "session/.system_generated/logs/Transcript.jsonl",
+            r"session/.system_generated\logs/transcript.jsonl",
+        ] {
+            assert!(!is_compact_transcript(Path::new(path)), "{path}");
+        }
+
+        assert_eq!(
+            full_transcript_path(Path::new("session/.system_generated/logs/transcript.jsonl")),
+            Path::new("session/.system_generated/logs/transcript_full.jsonl")
+        );
+        let backslash = Path::new(r"session\.system_generated\logs\transcript.jsonl");
+        let expected = if cfg!(windows) {
+            r"session\.system_generated\logs\transcript_full.jsonl"
+        } else {
+            "transcript_full.jsonl"
+        };
+        assert_eq!(full_transcript_path(backslash), Path::new(expected));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compact_transcript_recognition_accepts_lossy_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(OsStr::from_bytes(
+            b"session\xff/.system_generated/logs/transcript.jsonl",
+        ));
+        assert!(is_compact_transcript(path));
+        assert_eq!(
+            full_transcript_path(path).as_os_str().as_bytes(),
+            b"session\xff/.system_generated/logs/transcript_full.jsonl"
+        );
     }
 
     #[test]
