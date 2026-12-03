@@ -2,6 +2,59 @@
 
 use serde_json::Value;
 
+const RESPONSE_ITEM: &str = "response_item";
+const MESSAGE: &str = "message";
+
+/// A native response item envelope, including one with an unusable payload.
+pub struct ResponseItem<'a> {
+    payload: Option<&'a Value>,
+}
+
+/// Raw response fields that can carry user or command identity evidence.
+pub enum IdentityInput<'a> {
+    UserMessage(&'a Value),
+    /// The fields `input`, `arguments`, `args`, and `command`, in that order.
+    ToolInput([Option<&'a Value>; 4]),
+}
+
+impl<'a> ResponseItem<'a> {
+    pub fn from_row(row: &'a Value) -> Option<Self> {
+        (row.get("type").and_then(Value::as_str) == Some(RESPONSE_ITEM)).then(|| Self {
+            payload: row.get("payload"),
+        })
+    }
+
+    pub fn kind(&self) -> Option<&'a str> {
+        self.payload.and_then(response_item_kind)
+    }
+
+    pub fn identity_input(&self) -> Option<IdentityInput<'a>> {
+        let payload = self.payload?;
+        match self.kind()? {
+            MESSAGE if payload.get("role").and_then(Value::as_str) == Some("user") => {
+                payload.get("content").map(IdentityInput::UserMessage)
+            }
+            kind if is_tool_call_kind(kind) => Some(IdentityInput::ToolInput(
+                ["input", "arguments", "args", "command"].map(|key| payload.get(key)),
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a kind names native tool output, regardless of the payload contents.
+pub fn is_tool_output_kind(kind: &str) -> bool {
+    matches!(kind, "custom_tool_call_output" | "function_call_output")
+}
+
+fn is_tool_call_kind(kind: &str) -> bool {
+    matches!(kind, "custom_tool_call" | "function_call")
+}
+
+fn response_item_kind(payload: &Value) -> Option<&str> {
+    payload.get("type").and_then(Value::as_str)
+}
+
 /// Fields of a recognized Codex rollout record, before caller normalization.
 #[derive(Debug, PartialEq)]
 pub enum RolloutRecord<'a> {
@@ -25,7 +78,7 @@ pub enum RolloutRecord<'a> {
 pub fn rollout_record(row: &Value) -> Option<RolloutRecord<'_>> {
     match row.get("type").and_then(Value::as_str)? {
         "session_meta" | "turn_context" | "event_msg" => Some(RolloutRecord::Ignored),
-        "response_item" => Some(
+        RESPONSE_ITEM => Some(
             row.get("payload")
                 .map_or(RolloutRecord::Ignored, response_item),
         ),
@@ -34,8 +87,8 @@ pub fn rollout_record(row: &Value) -> Option<RolloutRecord<'_>> {
 }
 
 fn response_item(payload: &Value) -> RolloutRecord<'_> {
-    match payload.get("type").and_then(Value::as_str) {
-        Some("message") => RolloutRecord::Message {
+    match response_item_kind(payload) {
+        Some(MESSAGE) => RolloutRecord::Message {
             role: payload
                 .get("role")
                 .and_then(Value::as_str)
@@ -56,7 +109,7 @@ fn response_item(payload: &Value) -> RolloutRecord<'_> {
                 .collect();
             RolloutRecord::Reasoning(summary)
         }
-        Some("custom_tool_call" | "function_call") => {
+        Some(kind) if is_tool_call_kind(kind) => {
             let name = payload
                 .get("name")
                 .or_else(|| payload.get("tool_name"))
@@ -72,9 +125,41 @@ fn response_item(payload: &Value) -> RolloutRecord<'_> {
                 .or_else(|| payload.pointer("/function/arguments"));
             RolloutRecord::ToolCall { name, arguments }
         }
-        Some("custom_tool_call_output" | "function_call_output") => payload
+        Some(kind) if is_tool_output_kind(kind) => payload
             .get("output")
             .map_or(RolloutRecord::Ignored, RolloutRecord::ToolOutput),
         _ => RolloutRecord::Ignored,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn identity_input_exposes_each_native_command_field_in_order() {
+        let row = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "input": null,
+                "arguments": {"cmd": "nested"},
+                "command": [false, 7]
+            }
+        });
+        let item = ResponseItem::from_row(&row).unwrap();
+        let Some(IdentityInput::ToolInput(fields)) = item.identity_input() else {
+            panic!("expected native command fields");
+        };
+        assert_eq!(
+            fields,
+            [
+                Some(&Value::Null),
+                Some(&json!({"cmd": "nested"})),
+                None,
+                Some(&json!([false, 7]))
+            ]
+        );
     }
 }
