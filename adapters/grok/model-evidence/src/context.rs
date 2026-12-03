@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -42,6 +43,21 @@ pub struct ContextObservation {
     pub used_tokens: u64,
     pub model_id: Option<String>,
     pub reported_max: Option<u64>,
+}
+
+/// Read sidecars for an exact native chat history path and resolve its context fields.
+/// Read signals, summary, and usage in order, with each file independently optional.
+pub fn read_context_observation(transcript: &Path) -> Option<ContextObservation> {
+    let paths = context_sidecar_paths(transcript)?;
+    let read_sidecar = |path: PathBuf| {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    };
+    let signals = read_sidecar(paths.signals);
+    let summary = read_sidecar(paths.summary);
+    let usage = read_sidecar(paths.usage);
+    context_observation(signals.as_ref(), summary.as_ref(), usage.as_ref())
 }
 
 /// Resolve fields from the native sidecars. A report needs a positive used-token count.
