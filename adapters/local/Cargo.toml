@@ -17,4 +17,3 @@ ureq = "=3.4.2"
 
 [dev-dependencies]
 flate2 = "1.1"
-socket2 = "0.6"

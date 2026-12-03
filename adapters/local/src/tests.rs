@@ -1,5 +1,5 @@
-//! The `local` catalog against test engines: HTTP servers on `127.0.0.1:0` in a thread. No test
-//! reaches a real engine: every test points both engines at a test server or a closed port.
+//! The `local` catalog against test engines on `127.0.0.1:0`. A test-only fetch function
+//! supplies the connection result for absent engines without making a network request.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -103,30 +103,36 @@ fn ok(body: &str) -> Reply {
     )]
 }
 
-/// Reserve a port for this test thread without listening, so parallel fixtures cannot reuse it.
-fn closed_port() -> u16 {
-    use socket2::{Domain, Protocol, Socket, Type};
+const ABSENT_HOST: &str = "engine-down.invalid";
+const ABSENT_PORT: u16 = 1;
 
-    thread_local! {
-        static CLOSED_PORTS: RefCell<Vec<Socket>> = const { RefCell::new(Vec::new()) };
+/// Some systems time out on a closed loopback port. Supply the refusal at the fetch boundary
+/// and keep real HTTP for the loopback fixtures.
+fn fixture_fetch(url: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
+    if url.starts_with(&format!("http://{ABSENT_HOST}:{ABSENT_PORT}/")) {
+        return Err(FetchError::NotRunning);
     }
-
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
-    let address: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
-    socket.bind(&address.into()).unwrap();
-    let port = socket.local_addr().unwrap().as_socket().unwrap().port();
-    CLOSED_PORTS.with_borrow_mut(|ports| ports.push(socket));
-    port
+    assert!(
+        url.starts_with("http://127.0.0.1:"),
+        "unexpected test URL: {url}"
+    );
+    http::get(url, timeout)
 }
 
 type Env = Box<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
 
-/// Settings that point Ollama and Lemonade at these loopback ports.
-fn engines_at(ollama: u16, lemonade: u16) -> Env {
+fn fixture_address(port: Option<u16>) -> (&'static str, u16) {
+    port.map_or((ABSENT_HOST, ABSENT_PORT), |port| ("127.0.0.1", port))
+}
+
+/// Settings that point each engine at a loopback fixture or the absent-engine address.
+fn engines_at(ollama: Option<u16>, lemonade: Option<u16>) -> Env {
+    let (ollama_host, ollama_port) = fixture_address(ollama);
+    let (lemonade_host, lemonade_port) = fixture_address(lemonade);
     settings(vec![
-        ("OLLAMA_HOST", format!("127.0.0.1:{ollama}")),
-        ("FL_LEMONADE_HOST", "127.0.0.1".to_owned()),
-        ("FL_LEMONADE_PORT", lemonade.to_string()),
+        ("OLLAMA_HOST", format!("{ollama_host}:{ollama_port}")),
+        ("FL_LEMONADE_HOST", lemonade_host.to_owned()),
+        ("FL_LEMONADE_PORT", lemonade_port.to_string()),
     ])
 }
 
@@ -141,7 +147,7 @@ fn settings(pairs: Vec<(&'static str, String)>) -> Env {
 
 fn catalog_with(env: &Env, within: Duration) -> Result<VendorCatalog, VendorAdapterError> {
     let cx = CatalogContext::new(None, env.as_ref(), Instant::now() + within);
-    LocalCatalogAdapter::default().catalog(&cx)
+    LocalCatalogAdapter::default().catalog_with_fetch(&cx, fixture_fetch)
 }
 
 fn far() -> Duration {
@@ -175,21 +181,25 @@ const LEMONADE_MODELS: &str = r#"{"object":"list","data":[
 fn both_engines_are_merged_in_a_fixed_order_and_validate() {
     let ollama = TestEngine::json(OLLAMA_TAGS);
     let lemonade = TestEngine::json(LEMONADE_MODELS);
-    let env = engines_at(ollama.port, lemonade.port);
+    let env = engines_at(Some(ollama.port), Some(lemonade.port));
+    let catalog = || {
+        let cx = CatalogContext::new(None, env.as_ref(), Instant::now() + far());
+        LocalCatalogAdapter::default().catalog(&cx).unwrap()
+    };
 
     let before = SystemTime::now();
-    let catalog = catalog_with(&env, far()).unwrap();
+    let live = catalog();
     let after = SystemTime::now();
-    catalog.validate().unwrap();
+    live.validate().unwrap();
     assert_eq!(
-        ids(&catalog),
+        ids(&live),
         [
             "ollama:llama3.2:latest",
             "ollama:qwen3:8b",
             "lemonade:Qwen3-8B-GGUF"
         ]
     );
-    let labels: Vec<_> = catalog
+    let labels: Vec<_> = live
         .models
         .iter()
         .map(|m| m.label.as_deref().unwrap())
@@ -202,20 +212,20 @@ fn both_engines_are_merged_in_a_fixed_order_and_validate() {
             "Qwen3-8B-GGUF (Lemonade)"
         ]
     );
-    for model in &catalog.models {
+    for model in &live.models {
         assert!(!model.is_default);
         assert!(model.efforts.is_empty() && model.default_effort.is_none());
         assert!(!model.effort_required);
         assert_eq!(model.context_window, None);
     }
-    assert_eq!(catalog.models_source.source, CatalogSource::Live);
-    assert_eq!(catalog.models_source.max_age, Some(Duration::from_secs(60)));
-    let observed = catalog.models_source.observed_at.unwrap();
+    assert_eq!(live.models_source.source, CatalogSource::Live);
+    assert_eq!(live.models_source.max_age, Some(Duration::from_secs(60)));
+    let observed = live.models_source.observed_at.unwrap();
     assert!(before <= observed && observed <= after);
-    assert_eq!(catalog.permission_source, Provenance::built_in());
+    assert_eq!(live.permission_source, Provenance::built_in());
 
     // The engines' own order does not matter: a second call lists the same ids.
-    assert_eq!(ids(&catalog_with(&env, far()).unwrap()), ids(&catalog));
+    assert_eq!(ids(&catalog()), ids(&live));
     assert_eq!(ollama.requests()[0], "GET /api/tags HTTP/1.1");
     assert_eq!(lemonade.requests()[0], "GET /v1/models HTTP/1.1");
 }
@@ -223,9 +233,9 @@ fn both_engines_are_merged_in_a_fixed_order_and_validate() {
 #[test]
 fn an_engine_that_is_down_is_skipped_and_not_counted_as_failed() {
     let ollama = TestEngine::json(OLLAMA_TAGS);
-    let env = engines_at(ollama.port, closed_port());
+    let env = engines_at(Some(ollama.port), None);
     let cx = CatalogContext::new(None, env.as_ref(), Instant::now() + far());
-    let probe = probe(&cx).unwrap();
+    let probe = probe(&cx, fixture_fetch).unwrap();
     assert_eq!(probe.down(), 1);
     assert_eq!(probe.outcomes[1], (Engine::Lemonade, EngineOutcome::Down));
 
@@ -239,7 +249,7 @@ fn an_engine_that_is_down_is_skipped_and_not_counted_as_failed() {
 /// Hub asks again later and sees an engine that starts.
 #[test]
 fn no_engine_running_is_an_empty_live_list() {
-    let env = engines_at(closed_port(), closed_port());
+    let env = engines_at(None, None);
     let (_, report) = assembled(&env).unwrap();
     assert_eq!(report.failed_engines, 0);
     let catalog = catalog_with(&env, far()).unwrap();
@@ -252,7 +262,7 @@ fn no_engine_running_is_an_empty_live_list() {
 /// The probe and the catalog with the report of what was left out.
 fn assembled(env: &Env) -> Result<(VendorCatalog, ParseReport), VendorAdapterError> {
     let cx = CatalogContext::new(None, env.as_ref(), Instant::now() + far());
-    LocalCatalogAdapter::assemble(probe(&cx).unwrap())
+    LocalCatalogAdapter::assemble(probe(&cx, fixture_fetch).unwrap())
 }
 
 /// A slow engine is cut off at 500 ms (or the context deadline, when sooner); the other
@@ -279,7 +289,7 @@ fn a_slow_engine_is_cut_off_and_counted() {
         ),
         (&stalled_body, far(), Duration::from_millis(1500)),
     ] {
-        let env = engines_at(slow.port, lemonade.port);
+        let env = engines_at(Some(slow.port), Some(lemonade.port));
         let started = Instant::now();
         let catalog = catalog_with(&env, within).unwrap();
         let took = started.elapsed();
@@ -290,7 +300,7 @@ fn a_slow_engine_is_cut_off_and_counted() {
         assert_eq!(ids(&catalog), ["lemonade:Qwen3-8B-GGUF"]);
     }
 
-    let env = engines_at(silent.port, lemonade.port);
+    let env = engines_at(Some(silent.port), Some(lemonade.port));
     let (catalog, report) = assembled(&env).unwrap();
     assert_eq!(ids(&catalog), ["lemonade:Qwen3-8B-GGUF"]);
     assert_eq!(catalog.models_source.source, CatalogSource::Live);
@@ -307,8 +317,8 @@ fn a_stalled_engine_alone_is_a_transport_error() {
     let stalled = || TestEngine::start(move |_| vec![(stall, response("200 OK", "", b"{}"))]);
     let (ollama, lemonade) = (stalled(), stalled());
     for (env, engine) in [
-        (engines_at(ollama.port, closed_port()), "Ollama"),
-        (engines_at(closed_port(), lemonade.port), "Lemonade"),
+        (engines_at(Some(ollama.port), None), "Ollama"),
+        (engines_at(None, Some(lemonade.port)), "Lemonade"),
     ] {
         let started = Instant::now();
         let error = catalog_with(&env, far()).unwrap_err();
@@ -324,12 +334,12 @@ fn a_stalled_engine_alone_is_a_transport_error() {
         );
 
         let cx = CatalogContext::new(None, env.as_ref(), Instant::now() + far());
-        let probe = probe(&cx).unwrap();
+        let probe = probe(&cx, fixture_fetch).unwrap();
         assert_eq!((probe.down(), probe.silent()), (1, 1));
     }
 
     // Both stalled: one error that names both engines.
-    let env = engines_at(ollama.port, lemonade.port);
+    let env = engines_at(Some(ollama.port), Some(lemonade.port));
     let error = catalog_with(&env, far()).unwrap_err();
     assert_eq!(
         reason(&error),
@@ -345,7 +355,7 @@ fn a_connection_broken_mid_answer_is_a_transport_error() {
     head.truncate(head.len() - body.len() + 10);
     // Writes part of the body and closes: the body is shorter than its `Content-Length`.
     let broken = TestEngine::start(move |_| vec![(Duration::ZERO, head.clone())]);
-    let env = engines_at(broken.port, closed_port());
+    let env = engines_at(Some(broken.port), None);
     let error = catalog_with(&env, far()).unwrap_err();
     assert!(
         matches!(error, VendorAdapterError::Transport { .. }),
@@ -364,7 +374,7 @@ fn an_empty_answer_with_a_stalled_engine_is_an_empty_counted_list() {
     let stall = Duration::from_secs(3);
     let stalled = TestEngine::start(move |_| vec![(stall, response("200 OK", "", b"{}"))]);
     let empty = TestEngine::json(r#"{"object":"list","data":[]}"#);
-    let env = engines_at(stalled.port, empty.port);
+    let env = engines_at(Some(stalled.port), Some(empty.port));
     let (catalog, report) = assembled(&env).unwrap();
     assert!(catalog.models.is_empty());
     assert_eq!(catalog.models_source.source, CatalogSource::Live);
@@ -382,7 +392,7 @@ fn an_error_status_next_to_an_answer_is_counted() {
         )]
     });
     let lemonade = TestEngine::json(LEMONADE_MODELS);
-    let env = engines_at(failing.port, lemonade.port);
+    let env = engines_at(Some(failing.port), Some(lemonade.port));
     let (catalog, report) = assembled(&env).unwrap();
     assert_eq!(ids(&catalog), ["lemonade:Qwen3-8B-GGUF"]);
     assert_eq!(report.failed_engines, 1);
@@ -422,16 +432,13 @@ fn the_catalog_reports_only_counts_once_per_successful_live_call() {
         REPORTS.with_borrow_mut(|reports| reports.push(report.clone()));
     });
     let catalog = |env: &Env| {
-        adapter.catalog(&CatalogContext::new(
-            None,
-            env.as_ref(),
-            Instant::now() + far(),
-        ))
+        let cx = CatalogContext::new(None, env.as_ref(), Instant::now() + far());
+        adapter.catalog_with_fetch(&cx, fixture_fetch)
     };
-    catalog(&engines_at(ollama.port, failing.port)).unwrap();
-    catalog(&engines_at(ollama.port, closed_port())).unwrap();
-    catalog(&engines_at(closed_port(), closed_port())).unwrap();
-    catalog(&engines_at(closed_port(), failing.port)).unwrap_err();
+    catalog(&engines_at(Some(ollama.port), Some(failing.port))).unwrap();
+    catalog(&engines_at(Some(ollama.port), None)).unwrap();
+    catalog(&engines_at(None, None)).unwrap();
+    catalog(&engines_at(None, Some(failing.port))).unwrap_err();
     adapter.built_in();
     assert_eq!(
         REPORTS.take(),
@@ -449,7 +456,7 @@ fn the_catalog_reports_only_counts_once_per_successful_live_call() {
 #[test]
 fn unusable_setting_takes_precedence_over_an_unusable_answer() {
     let ollama = TestEngine::json("{}");
-    let env = engines_at(ollama.port, 0);
+    let env = engines_at(Some(ollama.port), Some(0));
     let error = catalog_with(&env, far()).unwrap_err();
     assert_eq!(
         error,
@@ -462,9 +469,11 @@ fn unusable_setting_takes_precedence_over_an_unusable_answer() {
 
 #[test]
 fn a_deadline_that_has_passed_is_a_transport_error() {
-    let env = engines_at(closed_port(), closed_port());
+    let env = engines_at(None, None);
     let cx = CatalogContext::new(None, env.as_ref(), Instant::now());
-    let error = LocalCatalogAdapter::default().catalog(&cx).unwrap_err();
+    let error = LocalCatalogAdapter::default()
+        .catalog_with_fetch(&cx, fixture_fetch)
+        .unwrap_err();
     assert!(
         matches!(error, VendorAdapterError::Transport { .. }),
         "{error:?}"
@@ -490,7 +499,7 @@ fn an_answer_larger_than_1_mib_is_refused() {
         vec![(Duration::ZERO, bytes)]
     });
     for engine in [&oversized, &streamed] {
-        let env = engines_at(engine.port, closed_port());
+        let env = engines_at(Some(engine.port), None);
         let error = catalog_with(&env, far()).unwrap_err();
         assert!(
             matches!(error, VendorAdapterError::Protocol { .. }),
@@ -505,7 +514,7 @@ fn an_answer_larger_than_1_mib_is_refused() {
     let at_limit = padded(limit);
     let exact =
         TestEngine::start(move |_| vec![(Duration::ZERO, response("200 OK", "", &at_limit))]);
-    let env = engines_at(exact.port, closed_port());
+    let env = engines_at(Some(exact.port), None);
     assert_eq!(
         ids(&catalog_with(&env, far()).unwrap()),
         ["ollama:llama3.2:latest", "ollama:qwen3:8b"]
@@ -540,7 +549,7 @@ fn a_compressed_answer_is_capped_after_decoding() {
             response("200 OK", "Content-Encoding: gzip\r\n", &gzip),
         )]
     });
-    let env = engines_at(bomb.port, closed_port());
+    let env = engines_at(Some(bomb.port), None);
     let started = Instant::now();
     let error = catalog_with(&env, far()).unwrap_err();
     assert!(
@@ -561,7 +570,7 @@ fn a_compressed_answer_is_capped_after_decoding() {
             response("200 OK", "Content-Encoding: gzip\r\n", &small),
         )]
     });
-    let env = engines_at(compressing.port, closed_port());
+    let env = engines_at(Some(compressing.port), None);
     assert_eq!(
         ids(&catalog_with(&env, far()).unwrap()),
         ["ollama:llama3.2:latest", "ollama:qwen3:8b"]
@@ -574,7 +583,7 @@ fn a_compressed_answer_is_capped_after_decoding() {
 fn requests_ask_for_an_uncompressed_answer() {
     let ollama = TestEngine::json(OLLAMA_TAGS);
     let lemonade = TestEngine::json(LEMONADE_MODELS);
-    let env = engines_at(ollama.port, lemonade.port);
+    let env = engines_at(Some(ollama.port), Some(lemonade.port));
     catalog_with(&env, far()).unwrap();
     for engine in [&ollama, &lemonade] {
         let headers = engine.headers();
@@ -595,7 +604,7 @@ fn a_redirect_is_not_followed() {
     let location = format!("Location: http://127.0.0.1:{}/api/tags\r\n", target.port);
     let redirecting =
         TestEngine::start(move |_| vec![(Duration::ZERO, response("302 Found", &location, b""))]);
-    let env = engines_at(redirecting.port, closed_port());
+    let env = engines_at(Some(redirecting.port), None);
     let error = catalog_with(&env, far()).unwrap_err();
     assert_eq!(
         reason(&error),
@@ -625,13 +634,13 @@ fn malformed_answers_are_errors_without_their_content() {
         ),
     ] {
         let broken = TestEngine::json(body);
-        let env = engines_at(broken.port, closed_port());
+        let env = engines_at(Some(broken.port), None);
         let error = catalog_with(&env, far()).unwrap_err();
         assert_eq!(reason(&error), format!("the Ollama engine {problem}"));
         assert!(!error.to_string().contains("TOPSECRET"), "{error}");
 
         let lemonade = TestEngine::json(LEMONADE_MODELS);
-        let env = engines_at(broken.port, lemonade.port);
+        let env = engines_at(Some(broken.port), Some(lemonade.port));
         assert_eq!(
             ids(&catalog_with(&env, far()).unwrap()),
             ["lemonade:Qwen3-8B-GGUF"]
@@ -644,7 +653,7 @@ fn malformed_answers_are_errors_without_their_content() {
             response("500 Internal Server Error", "", b"TOPSECRET"),
         )]
     });
-    let env = engines_at(closed_port(), failing.port);
+    let env = engines_at(None, Some(failing.port));
     let error = catalog_with(&env, far()).unwrap_err();
     assert_eq!(
         reason(&error),
@@ -671,7 +680,7 @@ fn unusable_and_unlaunchable_ids_are_skipped() {
     let lemonade = TestEngine::json(
         r#"{"data":[{"id":"Ok-Model"},{"id":"org/model"},{"id":"bell\u0007"},{"id":7}]}"#,
     );
-    let env = engines_at(ollama.port, lemonade.port);
+    let env = engines_at(Some(ollama.port), Some(lemonade.port));
     let catalog = catalog_with(&env, far()).unwrap();
     catalog.validate().unwrap();
     assert_eq!(ids(&catalog), ["ollama:good:latest", "lemonade:Ok-Model"]);
@@ -682,14 +691,15 @@ fn unusable_and_unlaunchable_ids_are_skipped() {
 #[test]
 fn an_unusable_address_setting_names_the_setting() {
     let lemonade = TestEngine::json(LEMONADE_MODELS);
-    let bad = |lemonade_port: u16| {
+    let bad = |lemonade_port| {
+        let (host, port) = fixture_address(lemonade_port);
         settings(vec![
             ("OLLAMA_HOST", "tcp://TOPSECRET:1".to_owned()),
-            ("FL_LEMONADE_HOST", "127.0.0.1".to_owned()),
-            ("FL_LEMONADE_PORT", lemonade_port.to_string()),
+            ("FL_LEMONADE_HOST", host.to_owned()),
+            ("FL_LEMONADE_PORT", port.to_string()),
         ])
     };
-    let error = catalog_with(&bad(closed_port()), far()).unwrap_err();
+    let error = catalog_with(&bad(None), far()).unwrap_err();
     assert!(
         matches!(error, VendorAdapterError::InvalidConfig { .. }),
         "{error:?}"
@@ -700,7 +710,7 @@ fn an_unusable_address_setting_names_the_setting() {
     );
     assert!(!error.to_string().contains("TOPSECRET"));
     assert_eq!(
-        ids(&catalog_with(&bad(lemonade.port), far()).unwrap()),
+        ids(&catalog_with(&bad(Some(lemonade.port)), far()).unwrap()),
         ["lemonade:Qwen3-8B-GGUF"]
     );
 

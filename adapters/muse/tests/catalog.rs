@@ -239,7 +239,8 @@ fn cache_uses_only_the_first_64_utf8_json_names() {
         );
     }
     fs::write(dir.join("00-ignored.JSON"), "invalid JSON").unwrap();
-    #[cfg(unix)]
+    // macOS filesystems can reject invalid UTF-8 filenames at creation.
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStrExt;
         fs::write(
