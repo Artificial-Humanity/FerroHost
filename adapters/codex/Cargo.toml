@@ -10,6 +10,7 @@ description = "Codex's FerroHost adapter"
 [dependencies]
 chrono.workspace = true
 ferrohost-adapter-support = { path = "../support" }
+ferrohost-codex-terminal = { path = "terminal" }
 ferrohost-contracts = { path = "../../contracts" }
 serde.workspace = true
 serde_json.workspace = true

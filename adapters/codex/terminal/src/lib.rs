@@ -3,9 +3,32 @@
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, TerminalLaunch};
 
-const CODEX_BINARY: &str = "codex";
-const CODEX_BINARY_ENV_VAR: &str = "FL_WIRE_CODEX_BIN";
+/// Default Codex executable name.
+pub const CODEX_BINARY: &str = "codex";
+/// Environment override for the Codex executable.
+pub const CODEX_BINARY_ENV_VAR: &str = "FL_WIRE_CODEX_BIN";
 const REMOTE_CONTROL_ARGS: [&str; 2] = ["--remote", "unix://"];
+
+/// Append Codex's shared remote, model, and effort argument groups.
+pub fn extend_launch_options(
+    argv: &mut Vec<String>,
+    remote_control: bool,
+    model: Option<&str>,
+    effort: Option<&str>,
+) {
+    if remote_control {
+        argv.extend(REMOTE_CONTROL_ARGS.map(str::to_owned));
+    }
+    if let Some(model) = model {
+        argv.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if let Some(effort) = effort {
+        argv.extend([
+            "-c".to_owned(),
+            format!("model_reasoning_effort=\"{effort}\""),
+        ]);
+    }
+}
 
 /// Native launch behavior for the interactive `codex` CLI.
 #[derive(Debug, Clone, Copy, Default)]
@@ -64,21 +87,11 @@ impl TerminalLaunch for CodexTerminalAdapter {
     ) -> LaunchSpec {
         let mut argv = vec![binary];
         argv.extend(permission_args);
-        if remote_control {
-            argv.extend(REMOTE_CONTROL_ARGS.map(str::to_owned));
-        }
-        if let Some(model) = self.normalize_model(model) {
-            argv.extend(["--model".to_owned(), model]);
-        }
-        if let Some(effort) = thinking_level
+        let model = model.map(str::trim).filter(|id| is_plain_model_id(id));
+        let effort = thinking_level
             .map(str::trim)
-            .filter(|level| is_plain_model_id(level))
-        {
-            argv.extend([
-                "-c".to_owned(),
-                format!("model_reasoning_effort=\"{effort}\""),
-            ]);
-        }
+            .filter(|level| is_plain_model_id(level));
+        extend_launch_options(&mut argv, remote_control, model, effort);
         argv.push(positional_prompt_argument(prompt));
         LaunchSpec {
             argv,
