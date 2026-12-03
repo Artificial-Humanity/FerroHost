@@ -79,7 +79,7 @@ pub fn resolve_session_directory(roots: &[PathBuf], session_id: &str) -> Option<
 /// Muse transcripts under `sessions_dir`, newest names first: the flat `<id>.jsonl` form and the
 /// nested `YYYY/MM/DD/<id>/session.jsonl` form. Symlink entries and dot-directories
 /// (`.msp-view-*`) and anything below a `subagent` directory are skipped, and the scan is bounded
-/// by [`MUSE_MAX_DEPTH`] and [`MUSE_MAX_TRANSCRIPTS`].
+/// by `MUSE_MAX_DEPTH` and `MUSE_MAX_TRANSCRIPTS`.
 pub fn transcripts(sessions_dir: &Path) -> Vec<SessionTranscript> {
     let mut found = Vec::new();
     let mut stack = vec![(sessions_dir.to_path_buf(), 0usize)];
