@@ -378,6 +378,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-codex-app-server-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ferrohost-codex-app-server-protocol",
+ "libc",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+]
+
+[[package]]
 name = "ferrohost-codex-app-server-protocol"
 version = "0.1.0"
 
