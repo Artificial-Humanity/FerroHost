@@ -16,6 +16,8 @@
 
 mod adapter;
 pub mod argv;
+mod attempt;
+pub mod attempt_output;
 mod catalog;
 mod doctor;
 mod error;
@@ -29,6 +31,7 @@ mod session;
 mod transcript_path;
 
 pub use adapter::Adapter;
+pub use attempt::{AttemptDialect, AttemptDialectRegistry, AttemptInvocation, AttemptOutput};
 pub use catalog::{
     AdapterDescriptor, Catalog, CatalogContext, CatalogError, CatalogRegistry, CatalogSource,
     ColourToken, EffortOption, MAX_DESCRIPTION_BYTES, MAX_EFFORTS_PER_MODEL, MAX_ID_BYTES,

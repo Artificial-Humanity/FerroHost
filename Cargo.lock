@@ -250,6 +250,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-antigravity-attempt"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
 name = "ferrohost-antigravity-mcp-target"
 version = "0.1.0"
 dependencies = [
@@ -267,6 +274,13 @@ dependencies = [
 [[package]]
 name = "ferrohost-antigravity-route-evidence"
 version = "0.1.0"
+
+[[package]]
+name = "ferrohost-claude-attempt"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
 
 [[package]]
 name = "ferrohost-claude-mcp-target"
@@ -294,6 +308,13 @@ dependencies = [
 
 [[package]]
 name = "ferrohost-claude-terminal"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-codex-attempt"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
@@ -338,6 +359,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-grok-attempt"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
 name = "ferrohost-grok-mcp-target"
 version = "0.1.0"
 dependencies = [
@@ -367,6 +395,13 @@ dependencies = [
 
 [[package]]
 name = "ferrohost-lemonade-terminal"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-muse-attempt"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
