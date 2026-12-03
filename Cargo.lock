@@ -290,6 +290,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-claude-route-evidence"
+version = "0.1.0"
+
+[[package]]
 name = "ferrohost-claude-session-maintenance"
 version = "0.1.0"
 dependencies = [
@@ -342,6 +346,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-codex-route-evidence"
+version = "0.1.0"
+
+[[package]]
 name = "ferrohost-codex-terminal"
 version = "0.1.0"
 dependencies = [
@@ -378,6 +386,10 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
 ]
+
+[[package]]
+name = "ferrohost-grok-route-evidence"
+version = "0.1.0"
 
 [[package]]
 name = "ferrohost-grok-terminal"
@@ -420,6 +432,10 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
 ]
+
+[[package]]
+name = "ferrohost-muse-route-evidence"
+version = "0.1.0"
 
 [[package]]
 name = "ferrohost-muse-terminal"
