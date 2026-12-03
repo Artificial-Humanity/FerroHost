@@ -18,6 +18,47 @@ pub fn default_sessions_root(home: &Path) -> PathBuf {
     home.join(".grok").join("sessions")
 }
 
+/// Return the active-session file path without accessing the filesystem.
+pub fn active_sessions_path(home: &Path) -> PathBuf {
+    home.join(".grok").join("active_sessions.json")
+}
+
+/// One native active-session row, including rows without a usable session ID.
+pub struct ActiveSessionRecord(Value);
+
+impl ActiveSessionRecord {
+    /// Read the native PID, retaining the historical narrowing cast and zero fallback.
+    pub fn pid(&self) -> u32 {
+        self.0.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32
+    }
+
+    /// Read the first present session ID field, even when it shadows a usable alias.
+    pub fn session_id(&self) -> Option<&str> {
+        self.0
+            .get("session_id")
+            .or_else(|| self.0.get("sessionId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Read the trimmed working directory without normalizing its path components.
+    pub fn cwd(&self) -> Option<&Path> {
+        self.0
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(Path::new)
+    }
+}
+
+/// Parse the native JSON array, preserving row order and invalid rows for caller selection.
+pub fn parse_active_sessions(raw: &str) -> serde_json::Result<Vec<ActiveSessionRecord>> {
+    let rows: Vec<Value> = serde_json::from_str(raw)?;
+    Ok(rows.into_iter().map(ActiveSessionRecord).collect())
+}
+
 /// Return the history path inside a caller-selected session directory.
 pub fn session_history_path(session_dir: &Path) -> PathBuf {
     session_dir.join(CHAT_HISTORY_TRANSCRIPT)
@@ -147,6 +188,53 @@ pub fn first_system_message_is_subagent<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_session_path_is_lexical_and_array_is_required() {
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            active_sessions_path(Path::new("relative/./home")).as_os_str(),
+            format!("relative/./home{sep}.grok{sep}active_sessions.json").as_str()
+        );
+        assert!(parse_active_sessions("[]").unwrap().is_empty());
+        for input in ["null", "{}", "[", "[] []"] {
+            assert!(parse_active_sessions(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn active_session_rows_keep_invalid_values_and_native_field_precedence() {
+        let rows = parse_active_sessions(
+            r#"[
+                {"pid": 4294967299, "session_id": null, "sessionId": "shadowed", "cwd": 4},
+                {"pid": -1, "session_id": "  ", "sessionId": "shadowed", "cwd": "  "},
+                {"pid": "3", "sessionId": " alias ", "cwd": " relative//a/../b "},
+                {"pid": 4, "session_id": " primary ", "sessionId": "shadowed"},
+                null
+            ]"#,
+        )
+        .unwrap();
+        let decoded: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.pid(),
+                    row.session_id(),
+                    row.cwd().and_then(Path::to_str),
+                )
+            })
+            .collect();
+        assert_eq!(
+            decoded,
+            [
+                (3, None, None),
+                (0, None, None),
+                (0, Some("alias"), Some("relative//a/../b")),
+                (4, Some("primary"), None),
+                (0, None, None),
+            ]
+        );
+    }
 
     #[test]
     fn headless_summary_aliases_are_independent() {
