@@ -9,3 +9,4 @@ description = "Native Antigravity route and transcript evidence"
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true

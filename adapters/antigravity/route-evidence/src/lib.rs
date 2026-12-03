@@ -5,6 +5,7 @@ pub mod agentapi;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::Value;
 
 /// Canonical vendor name used in native hosted fallback session names.
 pub const VENDOR_ID: &str = "antigravity";
@@ -218,6 +219,23 @@ pub fn compact_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
 
 pub use compact_transcript_path as host_fallback_transcript_path;
 
+/// Whether the first nonblank record in the supplied transcript window marks a subagent.
+///
+/// The caller chooses the scan window and projects the record into its existing text form.
+pub fn first_message_is_subagent<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    row_text: impl FnOnce(&Value) -> Option<String>,
+) -> bool {
+    let Some(line) = lines.map(str::trim).find(|line| !line.is_empty()) else {
+        return false;
+    };
+    let Ok(row) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    row.get("type").and_then(Value::as_str) == Some("SYSTEM_MESSAGE")
+        && row_text(&row).is_some_and(|content| content.contains("<SYSTEM_MESSAGE>"))
+}
+
 /// Recognize legacy compact transcript paths by their lossy slash or backslash spelling.
 pub fn is_compact_transcript(path: &Path) -> bool {
     let lossy = path.to_string_lossy();
@@ -238,6 +256,35 @@ pub fn is_cli_basename(basename: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_evidence_only_checks_the_first_nonblank_record() {
+        let marker = r#"{"type":"SYSTEM_MESSAGE","content":"header <SYSTEM_MESSAGE> subagent"}"#;
+        let row_text = |row: &Value| row.get("content")?.as_str().map(str::to_owned);
+        assert!(first_message_is_subagent(
+            [" ", "\t", marker].into_iter(),
+            row_text
+        ));
+        assert!(!first_message_is_subagent(
+            [r#"{"type":"SYSTEM_MESSAGE","content":"no marker"}"#, marker].into_iter(),
+            row_text,
+        ));
+        assert!(!first_message_is_subagent(
+            [r#"{"type":"SYSTEM_MESSAGE"}"#, marker].into_iter(),
+            row_text,
+        ));
+        for first in [
+            "invalid JSON",
+            r#"{"type":"USER_INPUT","content":"<SYSTEM_MESSAGE>"}"#,
+            r#"{"type":"system_message","content":"<SYSTEM_MESSAGE>"}"#,
+            r#"{"role":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>"}"#,
+        ] {
+            assert!(!first_message_is_subagent(
+                [first, marker].into_iter(),
+                |_| { panic!("unexpected text projection for {first}") }
+            ));
+        }
+    }
 
     #[test]
     fn local_language_server_addresses_keep_their_lexical_port_rules() {
