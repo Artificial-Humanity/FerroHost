@@ -267,3 +267,70 @@ impl ModelList {
         self.models
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn ids_with_control_characters_are_skipped() {
+        for bad in ["grok\u{1b}[2J", "a\u{0}b", "a\u{7f}", "a\u{85}b", "a\tb"] {
+            assert_eq!(
+                trimmed_id(Some(bad)),
+                Err(SkipReason::ControlCharacter),
+                "{bad:?}"
+            );
+        }
+        // Surrounding whitespace (including newlines) is trimmed, not refused.
+        assert_eq!(trimmed_id(Some("\n grok-4 \t")), Ok("grok-4".to_owned()));
+        assert_eq!(trimmed_id(Some(" ")), Err(SkipReason::MissingId));
+        assert_eq!(trimmed_id(None), Err(SkipReason::MissingId));
+    }
+
+    #[test]
+    fn labels_and_efforts_with_control_characters_are_dropped() {
+        let mut report = ParseReport::default();
+        assert_eq!(label(Some(&json!("Grok\u{1b}[31m")), &mut report), None);
+        assert_eq!(
+            label(Some(&json!("Grok «4» é")), &mut report).as_deref(),
+            Some("Grok «4» é")
+        );
+        assert_eq!(report.control_character_labels, 1);
+        let kept = parse_efforts(
+            [
+                Some("low".to_owned()),
+                Some("hi\u{7}gh".to_owned()),
+                Some("max".to_owned()),
+            ],
+            &mut report,
+        );
+        let ids: Vec<_> = kept.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["low", "max"]);
+        assert_eq!(report.skipped_efforts, 1);
+    }
+
+    #[test]
+    fn efforts_get_the_shared_labels() {
+        let labelled: Vec<_> = [
+            "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none", "High",
+        ]
+        .into_iter()
+        .map(effort)
+        .map(|e| (e.id, e.label))
+        .collect();
+        let want = [
+            ("minimal", Some("Minimal")),
+            ("low", Some("Low")),
+            ("medium", Some("Medium")),
+            ("high", Some("High")),
+            ("xhigh", Some("Extra high")),
+            ("max", Some("Maximum")),
+            ("ultra", None),
+            ("none", None),
+            ("High", None),
+        ]
+        .map(|(id, label)| (id.to_owned(), label.map(str::to_owned)));
+        assert_eq!(labelled, want);
+    }
+}
