@@ -1,0 +1,180 @@
+//! Claude transcript paths, native session records, and hook payloads.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+pub mod hook;
+
+/// Environment marker set by the Claude Code harness.
+pub const CLI_MARKER_ENV: &str = "CLAUDECODE";
+
+/// Session ID exported by the Claude Code harness.
+pub const SESSION_ID_ENV: &str = "CLAUDE_SESSION_ID";
+
+/// Native messaging socket path.
+pub const MESSAGING_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
+
+/// Return the default Usage discovery root with its legacy lexical spelling.
+pub fn usage_transcript_root(home: &Path) -> PathBuf {
+    home.join(".claude/projects")
+}
+
+/// Read the raw stem of a Usage JSONL candidate at any depth under the root.
+/// The collector decides whether a particular kind of JSONL file is counted.
+pub fn usage_transcript_stem(path: &Path) -> Option<&str> {
+    if !path.file_name()?.to_str()?.ends_with(".jsonl") {
+        return None;
+    }
+    path.file_stem()?.to_str()
+}
+
+/// Return the default native sessions directory without resolving the path.
+pub fn sessions_root(home: &Path) -> PathBuf {
+    home.join(".claude").join("sessions")
+}
+
+fn is_json_path(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()) == Some("json")
+}
+
+/// Parse the numeric stem of a native session record candidate.
+pub fn session_record_pid(path: &Path) -> Option<u32> {
+    if !is_json_path(path) {
+        return None;
+    }
+    path.file_stem()?.to_str()?.parse().ok()
+}
+
+/// Read a session record at the supplied path, preserving its filename spelling.
+pub fn read_session_record(path: &Path) -> Option<Value> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Read the canonical decimal `<pid>.json` record under a sessions directory.
+pub fn read_pid_session_record(sessions_dir: &Path, pid: u32) -> Option<Value> {
+    read_session_record(&sessions_dir.join(format!("{pid}.json")))
+}
+
+/// The raw session ID.
+pub fn session_id(record: &Value) -> Option<&str> {
+    record.get("sessionId")?.as_str()
+}
+
+/// The raw native messaging socket path.
+pub fn messaging_socket_path(record: &Value) -> Option<&str> {
+    record.get("messagingSocketPath")?.as_str()
+}
+
+/// The raw session name.
+pub fn session_name(record: &Value) -> Option<&str> {
+    record.get("name")?.as_str()
+}
+
+/// The raw source of the session name.
+pub fn session_name_source(record: &Value) -> Option<&str> {
+    record.get("nameSource")?.as_str()
+}
+
+/// The raw reported tmux target.
+pub fn session_tmux(record: &Value) -> Option<&str> {
+    record.get("tmux")?.as_str()
+}
+
+/// The raw session status.
+pub fn session_status(record: &Value) -> Option<&str> {
+    record.get("status")?.as_str()
+}
+
+/// Take the final dot-separated component of the trimmed reported tmux target.
+pub fn reported_tmux_pane(record: &Value) -> Option<&str> {
+    session_tmux(record)?.trim().rsplit('.').next()
+}
+
+/// Read matching session IDs in directory order, leaving ID validation to the caller.
+/// The reported pane suffix is evidence and can include nonnumeric pane names.
+pub fn session_ids_for_reported_tmux_pane<'a>(
+    home: &'a Path,
+    pane: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    fs::read_dir(sessions_root(home))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(move |entry| {
+            let path = entry.path();
+            if !is_json_path(&path) {
+                return None;
+            }
+            let session = read_session_record(&path)?;
+            if reported_tmux_pane(&session)? != pane {
+                return None;
+            }
+            Some(session_id(&session)?.trim().to_owned())
+        })
+}
+
+/// Enumerate one candidate per project-directory entry in native directory order.
+/// The caller decides what kind of path and contents it accepts.
+pub fn project_transcript_candidates(
+    home: &Path,
+    session_id: &str,
+) -> impl Iterator<Item = PathBuf> {
+    let file_name = format!("{session_id}.jsonl");
+    fs::read_dir(home.join(".claude").join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(move |entry| entry.path().join(&file_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_record_pid_requires_a_lowercase_json_extension_and_a_numeric_stem() {
+        for (path, pid) in [
+            ("sessions/0042.json", Some(42)),
+            ("sessions/42.JSON", None),
+            ("sessions/named.json", None),
+        ] {
+            assert_eq!(session_record_pid(Path::new(path)), pid);
+        }
+    }
+
+    #[test]
+    fn session_record_fields_preserve_raw_strings() {
+        let record = serde_json::json!({
+            "sessionId": "  native  ",
+            "messagingSocketPath": "",
+            "name": "  Name  ",
+            "nameSource": "Derived",
+            "tmux": "  main:@1.%legacy-pane  ",
+            "status": "  SHELL  ",
+        });
+        assert_eq!(session_id(&record), Some("  native  "));
+        assert_eq!(messaging_socket_path(&record), Some(""));
+        assert_eq!(session_name(&record), Some("  Name  "));
+        assert_eq!(session_name_source(&record), Some("Derived"));
+        assert_eq!(session_tmux(&record), Some("  main:@1.%legacy-pane  "));
+        assert_eq!(reported_tmux_pane(&record), Some("%legacy-pane"));
+        assert_eq!(session_status(&record), Some("  SHELL  "));
+        assert_eq!(session_id(&serde_json::json!({"sessionId": 42})), None);
+        assert_eq!(messaging_socket_path(&Value::Null), None);
+    }
+
+    #[test]
+    fn usage_transcript_stem_is_lexical_and_leaves_journal_policy_to_the_caller() {
+        for (path, stem) in [
+            ("p/s/subagents/ not-a-uuid .jsonl", Some(" not-a-uuid ")),
+            ("p/s/workflows/w/journal.jsonl", Some("journal")),
+            ("p/.jsonl", Some(".jsonl")),
+            ("p/id.JSONL", None),
+        ] {
+            assert_eq!(usage_transcript_stem(Path::new(path)), stem);
+        }
+    }
+}

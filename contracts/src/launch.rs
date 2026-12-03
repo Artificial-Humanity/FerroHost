@@ -13,6 +13,7 @@ use crate::adapter::Adapter;
 use crate::error::VendorAdapterError;
 use crate::identity::AdapterIdentityBinding;
 use crate::permissions::{AutoApproval, Posture};
+use crate::screen::Screen;
 
 fn default_remote_control() -> bool {
     true
@@ -222,9 +223,9 @@ impl Default for VendorLaunchOptions {
 ///
 /// FerroLoop has two launch tiers in phase 1 (#635), and both implement this contract. The Hub
 /// asks the host tier (`fl_core::VendorHostAdapter`) for a [`VendorLaunchPlan`] first and falls
-/// back to the CLI tier (`fl_wire::vendor_adapter::VendorCliAdapter`). The CLI tier's launch spec
-/// builders stay on that FerroLoop trait: they return a `String` error that the Hub reports
-/// differently, and their permission flags come from the FerroLoop permission compiler.
+/// back to the CLI tier (`fl_wire::vendor_adapter::VendorCliAdapter`). The CLI tier composes the
+/// executable path, permission flags and environment in FerroLoop. Native arguments can come
+/// from a separate [`TerminalLaunch`] implementation.
 ///
 /// Every method except [`Self::default_binary`] has a default, so an adapter implements only
 /// what its vendor supports.
@@ -304,4 +305,41 @@ pub trait Launch: Adapter {
             ),
         })
     }
+}
+
+/// Native terminal CLI arguments and startup screen behavior for a caller-composed launch.
+///
+/// The caller resolves the executable, compiles permission policy and supplies the process
+/// environment. This capability can be composed independently of hosted launch and resume plans.
+pub trait TerminalLaunch: Launch + Screen {
+    /// Environment variable the caller may use to override the default executable.
+    fn binary_env_var(&self) -> Option<&str>;
+
+    /// Normalize a requested model ID, returning `None` if a model argument should be omitted.
+    fn normalize_model(&self, requested: Option<&str>) -> Option<String>;
+
+    /// Whether the CLI can start with its remote-control mode enabled.
+    fn supports_remote_control(&self) -> bool;
+
+    /// Native arguments that enable remote control.
+    fn remote_control_args(&self) -> Vec<String>;
+
+    /// Extra native arguments to append to the compiled flags of a posture-only launch.
+    /// Callers with explicit permission arguments use those arguments as supplied.
+    fn posture_only_launch_args(&self, _posture: Posture) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Build the launch spec with an empty environment. Use the resolved `binary` and compiled
+    /// `permission_args` as supplied. Callers can use [`Launch::check_thinking_level`] to check
+    /// whether a requested level will be honored before constructing the spec.
+    fn build_launch_spec(
+        &self,
+        binary: String,
+        model: Option<&str>,
+        thinking_level: Option<&str>,
+        prompt: &str,
+        permission_args: Vec<String>,
+        remote_control: bool,
+    ) -> LaunchSpec;
 }

@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use ferrohost_contracts::{
-    MAX_ID_BYTES, MAX_JSON_SAFE_INTEGER, MAX_MODELS, MAX_SELECTABLE_WINDOWS, ModelOption,
+    EffortOption, MAX_EFFORTS_PER_MODEL, MAX_ID_BYTES, MAX_JSON_SAFE_INTEGER, MAX_LABEL_BYTES,
+    MAX_MODELS, MAX_SELECTABLE_WINDOWS, ModelOption,
 };
 use serde_json::Value;
 use serde_json::error::Category;
@@ -123,9 +124,63 @@ pub fn trimmed_id(text: Option<&str>) -> Result<String, SkipReason> {
     Ok(id.to_owned())
 }
 
+/// Trim an optional model label and truncate it at a character boundary. A label with a
+/// control character is dropped and counted.
+pub fn label(value: Option<&Value>, report: &mut ParseReport) -> Option<String> {
+    let text = value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    if has_control(text) {
+        report.control_character_labels += 1;
+        return None;
+    }
+    if text.len() <= MAX_LABEL_BYTES {
+        return Some(text.to_owned());
+    }
+    report.truncated_labels += 1;
+    let end = text.floor_char_boundary(MAX_LABEL_BYTES);
+    Some(text[..end].trim_end().to_owned())
+}
+
+/// Build efforts in display order, leaving out invalid, repeated and excess entries.
+pub fn parse_efforts(
+    candidates: impl IntoIterator<Item = Option<String>>,
+    report: &mut ParseReport,
+) -> Vec<EffortOption> {
+    let mut seen = BTreeSet::new();
+    let mut efforts = Vec::new();
+    for candidate in candidates {
+        match trimmed_id(candidate.as_deref()) {
+            Ok(id) if efforts.len() < MAX_EFFORTS_PER_MODEL && seen.insert(id.clone()) => {
+                efforts.push(effort(&id));
+            }
+            _ => report.skipped_efforts += 1,
+        }
+    }
+    efforts
+}
+
 /// Whether `text` contains a control character, which `validate()` refuses in ids and labels.
 fn has_control(text: &str) -> bool {
     text.chars().any(char::is_control)
+}
+
+/// Display labels for effort ids shared by vendor catalogs. Unknown ids display as-is.
+pub fn effort(id: &str) -> EffortOption {
+    let label = match id {
+        "minimal" => Some("Minimal"),
+        "low" => Some("Low"),
+        "medium" => Some("Medium"),
+        "high" => Some("High"),
+        "xhigh" => Some("Extra high"),
+        "max" => Some("Maximum"),
+        _ => None,
+    };
+    EffortOption {
+        id: id.to_owned(),
+        label: label.map(str::to_owned),
+    }
 }
 
 /// A positive context window within [`MAX_JSON_SAFE_INTEGER`]. Anything else but a missing or
@@ -210,5 +265,72 @@ impl ModelList {
             self.models.truncate(MAX_MODELS);
         }
         self.models
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn ids_with_control_characters_are_skipped() {
+        for bad in ["grok\u{1b}[2J", "a\u{0}b", "a\u{7f}", "a\u{85}b", "a\tb"] {
+            assert_eq!(
+                trimmed_id(Some(bad)),
+                Err(SkipReason::ControlCharacter),
+                "{bad:?}"
+            );
+        }
+        // Surrounding whitespace (including newlines) is trimmed, not refused.
+        assert_eq!(trimmed_id(Some("\n grok-4 \t")), Ok("grok-4".to_owned()));
+        assert_eq!(trimmed_id(Some(" ")), Err(SkipReason::MissingId));
+        assert_eq!(trimmed_id(None), Err(SkipReason::MissingId));
+    }
+
+    #[test]
+    fn labels_and_efforts_with_control_characters_are_dropped() {
+        let mut report = ParseReport::default();
+        assert_eq!(label(Some(&json!("Grok\u{1b}[31m")), &mut report), None);
+        assert_eq!(
+            label(Some(&json!("Grok «4» é")), &mut report).as_deref(),
+            Some("Grok «4» é")
+        );
+        assert_eq!(report.control_character_labels, 1);
+        let kept = parse_efforts(
+            [
+                Some("low".to_owned()),
+                Some("hi\u{7}gh".to_owned()),
+                Some("max".to_owned()),
+            ],
+            &mut report,
+        );
+        let ids: Vec<_> = kept.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["low", "max"]);
+        assert_eq!(report.skipped_efforts, 1);
+    }
+
+    #[test]
+    fn efforts_get_the_shared_labels() {
+        let labelled: Vec<_> = [
+            "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none", "High",
+        ]
+        .into_iter()
+        .map(effort)
+        .map(|e| (e.id, e.label))
+        .collect();
+        let want = [
+            ("minimal", Some("Minimal")),
+            ("low", Some("Low")),
+            ("medium", Some("Medium")),
+            ("high", Some("High")),
+            ("xhigh", Some("Extra high")),
+            ("max", Some("Maximum")),
+            ("ultra", None),
+            ("none", None),
+            ("High", None),
+        ]
+        .map(|(id, label)| (id.to_owned(), label.map(str::to_owned)));
+        assert_eq!(labelled, want);
     }
 }
