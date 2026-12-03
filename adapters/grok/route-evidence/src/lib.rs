@@ -28,6 +28,9 @@ pub struct PersistedRoutePayload {
 /// Session ID exported by the Grok harness.
 pub const SESSION_ID_ENV: &str = "GROK_SESSION_ID";
 
+/// Hook event name exported by the Grok harness for lifecycle hook invocations.
+pub const HOOK_EVENT_ENV: &str = "GROK_HOOK_EVENT";
+
 const CHAT_HISTORY_TRANSCRIPT: &str = "chat_history.jsonl";
 
 /// Return the default Grok sessions root with native path separators.
