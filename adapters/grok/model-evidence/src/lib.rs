@@ -1,4 +1,11 @@
-//! Lexical paths and fields for native Grok model evidence.
+//! Lexical paths and fields for native Grok model and context evidence.
+
+mod context;
+
+pub use context::{
+    ContextObservation, ContextSidecarPaths, context_observation, context_sidecar_paths,
+    session_summary_path,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -10,14 +17,6 @@ pub fn config_path(home: &Path) -> PathBuf {
 
 pub fn model_cache_path(home: &Path) -> PathBuf {
     home.join(".grok").join("models_cache.json")
-}
-
-/// A native chat history has a summary beside it.
-pub fn session_summary_path(transcript: &Path) -> Option<PathBuf> {
-    if transcript.file_name()?.to_str()? != "chat_history.jsonl" {
-        return None;
-    }
-    Some(transcript.parent()?.join("summary.json"))
 }
 
 /// The model reported by a session summary, with surrounding whitespace removed.
