@@ -1,11 +1,13 @@
-//! The `local` catalog against test engines: HTTP servers on `127.0.0.1:0` in a thread. No test
+//! The `local` catalog against test engines: HTTP servers on `127.0.0.1` in a thread. No test
 //! reaches a real engine: every test points both engines at a test server or a closed port.
 
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,7 +26,7 @@ struct TestEngine {
 
 impl TestEngine {
     fn start(reply: impl Fn(&str) -> Reply + Send + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = test_listener();
         let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
@@ -103,20 +105,45 @@ fn ok(body: &str) -> Reply {
     )]
 }
 
-/// Reserve a port for this test thread without listening, so parallel fixtures cannot reuse it.
-fn closed_port() -> u16 {
-    use socket2::{Domain, Protocol, Socket, Type};
+/// Allocate each port at most once per process, including ports whose listeners are dropped.
+/// Use ports below the default ephemeral ranges on CI so an outgoing connection cannot pick
+/// its own destination port as its source. Start at a random offset to spread concurrent runs.
+fn test_listener() -> TcpListener {
+    const FIRST_PORT: usize = 16_384;
+    const PORT_COUNT: usize = 16_384;
+    static START: LazyLock<usize> =
+        LazyLock::new(|| (RandomState::new().hash_one(()) % PORT_COUNT as u64) as usize);
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-    thread_local! {
-        static CLOSED_PORTS: RefCell<Vec<Socket>> = const { RefCell::new(Vec::new()) };
+    loop {
+        let offset = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(offset < PORT_COUNT, "ran out of catalog test ports");
+        let port = (FIRST_PORT + (*START + offset) % PORT_COUNT) as u16;
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => return listener,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::AddrInUse | ErrorKind::PermissionDenied
+                ) => {}
+            Err(error) => panic!("could not bind catalog test port {port}: {error}"),
+        }
     }
+}
 
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
-    let address: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
-    socket.bind(&address.into()).unwrap();
-    let port = socket.local_addr().unwrap().as_socket().unwrap().port();
-    CLOSED_PORTS.with_borrow_mut(|ports| ports.push(socket));
-    port
+/// Release the port completely. A bound socket can time out on some platforms even when it
+/// has never started listening.
+fn closed_port() -> u16 {
+    let listener = test_listener();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let error = TcpStream::connect_timeout(&address, ENGINE_TIMEOUT).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        ErrorKind::ConnectionRefused,
+        "{address}: {error}"
+    );
+    address.port()
 }
 
 type Env = Box<dyn Fn(&str) -> Option<OsString> + Send + Sync>;

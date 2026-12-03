@@ -216,7 +216,6 @@ dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-contracts",
  "flate2",
- "socket2",
  "ureq",
 ]
 
