@@ -1,4 +1,4 @@
-//! Render native Grok Build arguments for permission choices the caller already made.
+//! Read native Grok Build permission settings and render caller-selected permissions.
 
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 
@@ -11,6 +11,16 @@ pub const PROTECTED_SETTINGS_GLOBS: &[&str] = &[".grok/config.toml"];
 
 /// Workspace globs for Grok's tool configuration.
 pub const PROTECTED_TOOL_CONFIG_GLOBS: &[&str] = &[".grok/**", ".mcp.json"];
+
+/// A literal `[ui] yolo = true` takes precedence over the configured permission mode.
+pub fn configured_permission_mode(config: &toml::Table) -> Option<&str> {
+    let ui = config.get("ui")?.as_table()?;
+    if ui.get("yolo").and_then(toml::Value::as_bool) == Some(true) {
+        return Some("yolo");
+    }
+    let mode = ui.get("permission_mode")?.as_str()?.trim();
+    (!mode.is_empty()).then_some(mode)
+}
 
 /// Render both file-write forms. Grok has no verified folding of `Write` into `Edit`.
 pub fn write_rules(path: &str) -> [String; 2] {

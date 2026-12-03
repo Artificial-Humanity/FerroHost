@@ -5,7 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Pure Grok Build permission argument syntax"
+description = "Pure Grok Build permission argument and configuration syntax"
 
 [dependencies]
 ferrohost-contracts = { path = "../../../contracts" }
+toml.workspace = true

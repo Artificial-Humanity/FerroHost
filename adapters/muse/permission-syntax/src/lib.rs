@@ -1,6 +1,9 @@
-//! Select and render native Muse permission settings from caller-vetted requests.
+//! Read native Muse permission settings and render caller-selected permissions.
+
+use std::path::{Path, PathBuf};
 
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
+use serde_json::Value;
 
 /// Native transports and automatic reviewer choices supported by the permission compiler.
 pub const PERMISSION_SUPPORT: NativePermissionSupport = NativePermissionSupport::new(
@@ -19,6 +22,17 @@ const APPROVAL_MODE: &str = "--approval-mode";
 const APPROVAL_JUDGE: &str = "--approval-judge";
 const PERMISSION_PROFILE: &str = "--permission-profile";
 const SANDBOX_NETWORK: &str = "--sandbox-network";
+
+/// User settings under the supplied home directory.
+pub fn settings_path(home: &Path) -> PathBuf {
+    home.join(".config").join("muse").join("settings.json")
+}
+
+/// Read the default profile, removing leading colons from the trimmed setting.
+pub fn default_permission_profile(settings: &Value) -> Option<&str> {
+    let profile = settings.pointer("/permissions/default_profile")?.as_str()?;
+    Some(profile.trim().trim_start_matches(':'))
+}
 
 /// A native approval mode selected by the caller.
 #[derive(Clone, Copy)]

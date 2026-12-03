@@ -516,6 +516,7 @@ name = "ferrohost-grok-permission-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "toml",
 ]
 
 [[package]]
@@ -593,6 +594,7 @@ name = "ferrohost-muse-permission-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "serde_json",
 ]
 
 [[package]]
