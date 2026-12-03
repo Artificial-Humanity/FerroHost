@@ -1,4 +1,4 @@
-//! Codex transcript paths and rollout route metadata.
+//! Codex transcript paths and route metadata from rollouts and the session index.
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,45 @@ pub const THREAD_ID_ENV: &str = "CODEX_THREAD_ID";
 
 /// Maximum number of rollout head lines considered for route metadata.
 pub const ROLLOUT_METADATA_MAX_LINES: usize = 20;
+
+/// Session-index fields usable for route discovery, with their original text preserved.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionIndexRouteRecord {
+    pub thread_id: String,
+    pub persona: String,
+    pub cwd: Option<PathBuf>,
+    pub updated_at: Option<String>,
+}
+
+/// Return the default session index path with its lexical component joins.
+pub fn session_index_path(home: &Path) -> PathBuf {
+    home.join(".codex").join("session_index.jsonl")
+}
+
+/// Return the default route discovery root with its lexical component joins.
+pub fn route_transcript_root(home: &Path) -> PathBuf {
+    home.join(".codex").join("sessions")
+}
+
+/// Decode a route record from one index line. A present primary field masks its
+/// alias even if it has the wrong type. Timestamp and persona policy belong to the caller.
+pub fn session_index_route_record(line: &str) -> Option<SessionIndexRouteRecord> {
+    let row = serde_json::from_str::<Value>(line).ok()?;
+    let thread_id = row.get("id").or_else(|| row.get("thread_id"))?.as_str()?;
+    let persona = row
+        .get("agentName")
+        .or_else(|| row.get("persona"))?
+        .as_str()?;
+    Some(SessionIndexRouteRecord {
+        thread_id: thread_id.to_owned(),
+        persona: persona.to_owned(),
+        cwd: row.get("cwd").and_then(Value::as_str).map(PathBuf::from),
+        updated_at: row
+            .get("updated_at")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
 
 /// Decode a thread ID and working directory from a caller-provided rollout head.
 /// The path supplies only a filename fallback. A subagent marker encountered
@@ -97,6 +136,55 @@ pub fn usage_rollout_uuid_candidate(name: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_index_route_record_preserves_first_present_native_fields() {
+        let primary = r#"{"id":" id ","thread_id":"alias","agentName":" name ","persona":"alias","cwd":" ./raw ","updated_at":" raw time "}"#;
+        assert_eq!(
+            session_index_route_record(primary),
+            Some(SessionIndexRouteRecord {
+                thread_id: " id ".into(),
+                persona: " name ".into(),
+                cwd: Some(PathBuf::from(" ./raw ")),
+                updated_at: Some(" raw time ".into()),
+            })
+        );
+        assert_eq!(
+            session_index_route_record(
+                r#"{"thread_id":"","persona":"","cwd":9,"updated_at":null}"#
+            ),
+            Some(SessionIndexRouteRecord {
+                thread_id: String::new(),
+                persona: String::new(),
+                cwd: None,
+                updated_at: None,
+            })
+        );
+        for line in [
+            r#"{"id":null,"thread_id":"alias","agentName":"name"}"#,
+            r#"{"id":1,"thread_id":"alias","agentName":"name"}"#,
+            r#"{"id":"id","agentName":null,"persona":"alias"}"#,
+            r#"{"id":"id","agentName":1,"persona":"alias"}"#,
+            r#"{"id":"id","thread_name":"human title"}"#,
+            r#"{"id":"id"#,
+            r#"["id","name"]"#,
+        ] {
+            assert_eq!(session_index_route_record(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn session_index_and_route_paths_keep_lexical_component_joins() {
+        let home = Path::new("relative/../home");
+        assert_eq!(
+            session_index_path(home).as_os_str(),
+            home.join(".codex").join("session_index.jsonl").as_os_str(),
+        );
+        assert_eq!(
+            route_transcript_root(home).as_os_str(),
+            home.join(".codex").join("sessions").as_os_str(),
+        );
+    }
 
     #[test]
     fn rollout_route_metadata_uses_only_the_first_twenty_lines() {
