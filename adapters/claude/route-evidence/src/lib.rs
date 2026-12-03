@@ -172,9 +172,84 @@ pub fn project_transcript_candidates(
         .map(move |entry| entry.path().join(&file_name))
 }
 
+/// Decode the text of a user turn from one native transcript row.
+pub fn user_turn_text(line: &str) -> Option<String> {
+    let line = line.trim();
+    if !line.contains("\"user\"") {
+        return None;
+    }
+    let row: Value = serde_json::from_str(line).ok()?;
+    if row.get("type").and_then(Value::as_str) != Some("user")
+        || row.get("isMeta").and_then(Value::as_bool) == Some(true)
+        || row.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+        || row.get("synthetic_reason").is_some()
+        || row.pointer("/message/synthetic_reason").is_some()
+        || row.get("toolUseResult").is_some()
+    {
+        return None;
+    }
+
+    match row.pointer("/message/content")? {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => {
+            let mut turn_text = String::new();
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(text) = block.get("text").and_then(Value::as_str)
+                {
+                    if !turn_text.is_empty() {
+                        turn_text.push('\n');
+                    }
+                    turn_text.push_str(text);
+                }
+            }
+            Some(turn_text)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_turn_text_preserves_literal_prefilter_and_marker_types() {
+        assert_eq!(
+            user_turn_text(r#"{"type":"us\u0065r","message":{"content":"text"}}"#),
+            None
+        );
+        assert_eq!(
+            user_turn_text(r#"{"type":"us\u0065r","isMeta":"true","isCompactSummary":1,"message":{"role":"user","content":"  text\n"}}"#).as_deref(),
+            Some("  text\n")
+        );
+        for line in [
+            r#"{"type":"user","toolUseResult":null,"message":{"content":"text"}}"#,
+            r#"{"type":"user","synthetic_reason":null,"message":{"content":"text"}}"#,
+            r#"{"type":"user","message":{"synthetic_reason":null,"content":"text"}}"#,
+        ] {
+            assert_eq!(user_turn_text(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn user_turn_text_preserves_text_block_order_and_joining() {
+        let line = serde_json::json!({
+            "type": "user",
+            "message": {
+                "content": [
+                    {"type": "text", "text": ""},
+                    {"type": "tool_result", "text": "ignored"},
+                    {"type": "text", "text": "first"},
+                    {"type": "text", "text": ""},
+                    {"type": "text", "text": 42},
+                    {"type": "text", "text": "last"},
+                ],
+            },
+        })
+        .to_string();
+        assert_eq!(user_turn_text(&line).as_deref(), Some("first\n\nlast"));
+    }
 
     #[test]
     fn session_record_pid_requires_a_lowercase_json_extension_and_a_numeric_stem() {
