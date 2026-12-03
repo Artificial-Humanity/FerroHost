@@ -8,6 +8,7 @@ members = [
     "adapters/claude",
     "adapters/claude/attempt",
     "adapters/claude/mcp-target",
+    "adapters/claude/quota-evidence",
     "adapters/claude/route-evidence",
     "adapters/claude/session-maintenance",
     "adapters/claude/settings-syntax",
