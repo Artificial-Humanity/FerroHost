@@ -3,6 +3,7 @@ members = [
     "adapters/antigravity",
     "adapters/antigravity/mcp-target",
     "adapters/antigravity/permission-syntax",
+    "adapters/antigravity/route-evidence",
     "adapters/claude",
     "adapters/claude/mcp-target",
     "adapters/claude/settings-syntax",
