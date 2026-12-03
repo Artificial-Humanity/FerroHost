@@ -22,3 +22,32 @@ pub trait Screen: Adapter {
         &[]
     }
 }
+
+fn is_box_drawing_rule_char(ch: char) -> bool {
+    matches!(ch, '─' | '━' | '═')
+}
+
+/// Recognize a full-width or titled box-drawing divider in a normalized terminal row.
+pub fn is_horizontal_rule_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    let total_chars = trimmed.chars().count();
+    if total_chars < 8 {
+        return false;
+    }
+    if trimmed.chars().all(is_box_drawing_rule_char) {
+        return true;
+    }
+    let leading_box = trimmed
+        .chars()
+        .take_while(|&ch| is_box_drawing_rule_char(ch))
+        .count();
+    let ends_with_box = trimmed.chars().last().is_some_and(is_box_drawing_rule_char);
+    let box_chars = trimmed
+        .chars()
+        .filter(|&ch| is_box_drawing_rule_char(ch))
+        .count();
+    leading_box >= 8 && ends_with_box && box_chars * 5 >= total_chars * 4
+}
