@@ -42,6 +42,7 @@ members = [
     "contracts",
     "host",
     "proto",
+    "registry",
 ]
 resolver = "3"
 

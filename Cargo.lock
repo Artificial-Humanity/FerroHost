@@ -239,6 +239,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-adapter-registry"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-adapter-antigravity",
+ "ferrohost-adapter-claude",
+ "ferrohost-adapter-codex",
+ "ferrohost-adapter-grok",
+ "ferrohost-adapter-lemonade",
+ "ferrohost-adapter-muse",
+ "ferrohost-adapter-ollama",
+ "ferrohost-antigravity-attempt",
+ "ferrohost-claude-attempt",
+ "ferrohost-codex-attempt",
+ "ferrohost-codex-terminal",
+ "ferrohost-contracts",
+ "ferrohost-grok-attempt",
+ "ferrohost-muse-attempt",
+]
+
+[[package]]
 name = "ferrohost-adapter-support"
 version = "0.1.0"
 dependencies = [
