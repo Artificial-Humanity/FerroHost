@@ -10,9 +10,9 @@ mod headless_wire;
 mod terminal_prompt;
 
 pub use filesystem::{
-    RouteCandidate, flat_file_is_headless, read_active_sessions, read_session_summary,
-    route_candidates, route_directory_id, session_directories, session_is_headless,
-    session_summary_path, summary_is_headless,
+    RouteCandidate, find_session_transcript, flat_file_is_headless, read_active_sessions,
+    read_session_summary, route_candidates, route_directory_id, session_directories,
+    session_is_headless, session_summary_path, summary_is_headless,
 };
 pub use terminal_prompt::{GrokTerminalPromptRoute, terminal_prompt_envelope};
 

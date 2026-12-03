@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{
-    ActiveSessionRecord, active_sessions_path, is_headless_record, parse_active_sessions,
-    session_history_path,
+    ActiveSessionRecord, active_sessions_path, default_sessions_root, flat_transcript_path,
+    is_headless_record, parse_active_sessions, session_history_path,
 };
 
 /// Read active-session rows in file order. A missing or invalid file provides no evidence.
@@ -34,6 +34,28 @@ fn entry_paths(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
+}
+
+/// Find the native Grok history for a caller-validated session ID. Prefer a direct session
+/// directory, then a flat transcript, then the first nested history in directory order.
+pub fn find_session_transcript(home: &Path, session_id: &str) -> Option<PathBuf> {
+    let sessions_root = default_sessions_root(home);
+    if !sessions_root.is_dir() {
+        return None;
+    }
+
+    let direct_chat = session_history_path(&sessions_root.join(session_id));
+    if direct_chat.is_file() {
+        return Some(direct_chat);
+    }
+    let direct_jsonl = flat_transcript_path(&sessions_root, session_id);
+    if direct_jsonl.is_file() {
+        return Some(direct_jsonl);
+    }
+
+    entry_paths(&sessions_root)
+        .map(|entry| session_history_path(&entry.join(session_id)))
+        .find(|candidate| candidate.is_file())
 }
 
 fn has_route_files(dir: &Path) -> bool {
