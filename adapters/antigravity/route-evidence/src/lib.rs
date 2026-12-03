@@ -1,4 +1,4 @@
-//! Lexical Antigravity route and transcript evidence.
+//! Native Antigravity route, transcript, and quota request facts.
 
 use std::path::{Path, PathBuf};
 
@@ -6,6 +6,23 @@ use std::path::{Path, PathBuf};
 pub const VENDOR_ID: &str = "antigravity";
 
 const LEGACY_NAME: &str = "agy";
+
+/// Native language-server procedures used to read account quota.
+pub enum QuotaRpc {
+    Summary,
+    UserStatus,
+}
+
+impl QuotaRpc {
+    /// Returns the procedure name and body expected by the language server.
+    pub const fn request(self) -> (&'static str, &'static str) {
+        let method = match self {
+            Self::Summary => "RetrieveUserQuotaSummary",
+            Self::UserStatus => "GetUserStatus",
+        };
+        (method, "{}")
+    }
+}
 
 /// Read a legacy persona hint from the native conversation ID.
 pub fn host_fallback_persona_hint(conversation_id: &str) -> Option<&str> {
