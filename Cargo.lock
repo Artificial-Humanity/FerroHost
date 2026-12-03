@@ -361,6 +361,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-claude-transcript-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-codex-app-server-protocol"
 version = "0.1.0"
 

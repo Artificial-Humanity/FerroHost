@@ -15,6 +15,7 @@ members = [
     "adapters/claude/session-maintenance",
     "adapters/claude/settings-syntax",
     "adapters/claude/terminal",
+    "adapters/claude/transcript-evidence",
     "adapters/codex",
     "adapters/codex/app-server-protocol",
     "adapters/codex/attempt",
