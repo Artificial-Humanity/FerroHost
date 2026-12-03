@@ -488,6 +488,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-muse-model-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-muse-permission-syntax"
 version = "0.1.0"
 dependencies = [
