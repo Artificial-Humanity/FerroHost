@@ -1,8 +1,7 @@
-//! Ollama: the engine address from `OLLAMA_HOST` and the installed models from `GET /api/tags`.
+//! Ollama terminal launch and the installed models from `GET /api/tags`.
 //!
-//! `fl-wire`'s `OllamaCliAdapter` launches `ollama run <model>`, and the `ollama` CLI connects
-//! to the server that `OLLAMA_HOST` names. So the catalog reads the same setting (through the
-//! catalog context) and lists the models of the server that a launch reaches.
+//! The `ollama` CLI connects to the server that `OLLAMA_HOST` names. The catalog reads the same
+//! setting through its context and lists the models of the server that a launch reaches.
 
 use std::collections::BTreeSet;
 
@@ -11,10 +10,10 @@ use ferrohost_adapter_support::local_catalog::{
     BaseUrl, model_ids, parse_host, parse_json, parse_port,
 };
 use ferrohost_contracts::CatalogContext;
+pub use ferrohost_ollama_terminal::{
+    ENGINE, OLLAMA_DEFAULT_CLI_MODEL, OllamaTerminalAdapter, launchable,
+};
 use serde_json::Value;
-
-/// The id prefix of Ollama models in the `local` catalog, and the `fl-wire` launch vendor id.
-pub const ENGINE: &str = "ollama";
 
 /// The engine name in model labels and error messages.
 pub const LABEL: &str = "Ollama";
@@ -29,7 +28,7 @@ pub const HOST_VAR: &str = "OLLAMA_HOST";
 pub const DEFAULT_PORT: u16 = 11434;
 
 /// The server address a launch reaches: `OLLAMA_HOST` if set, else `http://127.0.0.1:11434`.
-/// `Err` names the setting when it is not valid UTF-8 or is not a usable address.
+/// Returns the setting name when its value is not valid UTF-8 or is not a usable address.
 pub fn endpoint(cx: &CatalogContext<'_>) -> Result<BaseUrl, &'static str> {
     match cx.var(HOST_VAR) {
         None => Ok(default_endpoint()),
@@ -132,21 +131,6 @@ pub fn parse_models(
     ))
 }
 
-/// Whether `OllamaCliAdapter::normalize_model` (`fl-wire`) passes `name` to `ollama run`
-/// unchanged: at most 64 bytes, starting with a letter or digit, of letters, digits and
-/// `. _ - : /`. Any other name launches Ollama's default model instead, so the catalog does not
-/// offer it.
-pub fn launchable(name: &str) -> bool {
-    name.len() <= 64
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn launchable_names_match_the_wire_launch_rule() {
+    fn launchable_names_match_the_terminal_launch_rule() {
         for ok in [
             "llama3.2",
             "llama3.2:latest",

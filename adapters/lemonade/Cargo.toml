@@ -5,9 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "FerroHost catalog facts for Lemonade"
+description = "Lemonade's FerroHost adapter"
 
 [dependencies]
 ferrohost-adapter-support = { path = "../support" }
 ferrohost-contracts = { path = "../../contracts" }
+ferrohost-lemonade-terminal = { path = "terminal" }
 serde_json.workspace = true

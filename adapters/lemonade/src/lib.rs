@@ -1,7 +1,6 @@
-//! Lemonade: the server address from the launch settings and the downloaded chat models from
-//! `GET /v1/models` (the OpenAI model list).
+//! Lemonade terminal launch and the downloaded chat models from `GET /v1/models`.
 //!
-//! `fl-wire`'s `LemonadeCliAdapter` launches `lemonade --no-discovery --host H --port P chat`,
+//! The terminal adapter launches `lemonade --no-discovery --host H --port P chat`,
 //! with `H` from `FL_LEMONADE_HOST`, else `LEMONADE_HOST`, else `127.0.0.1`, and `P` from
 //! `FL_LEMONADE_PORT`, else `LEMONADE_PORT`, else `13305`. The catalog reads the same settings
 //! (through the catalog context), so it lists the models of the server that a launch reaches.
@@ -16,28 +15,18 @@ use ferrohost_adapter_support::local_catalog::{
     BaseUrl, model_ids, parse_host, parse_json, parse_port,
 };
 use ferrohost_contracts::CatalogContext;
+use ferrohost_lemonade_terminal::first_nonblank_setting;
+pub use ferrohost_lemonade_terminal::{
+    DEFAULT_HOST, DEFAULT_PORT, ENGINE, HOST_VARS, LEMONADE_DEFAULT_CLI_MODEL,
+    LemonadeTerminalAdapter, PORT_VARS, launchable,
+};
 use serde_json::Value;
-
-/// The id prefix of Lemonade models in the `local` catalog, and the `fl-wire` launch vendor id.
-pub const ENGINE: &str = "lemonade";
 
 /// The engine name in model labels and error messages.
 pub const LABEL: &str = "Lemonade";
 
 /// The model list: `{"data":[{"id":"Qwen3-8B-GGUF","labels":["reasoning"],"downloaded":true}]}`.
 pub const MODELS_PATH: &str = "/v1/models";
-
-/// The host settings, in the order the launch reads them.
-pub const HOST_VARS: [&str; 2] = ["FL_LEMONADE_HOST", "LEMONADE_HOST"];
-
-/// The port settings, in the order the launch reads them.
-pub const PORT_VARS: [&str; 2] = ["FL_LEMONADE_PORT", "LEMONADE_PORT"];
-
-/// The host when no host setting is set, as the launch.
-pub const DEFAULT_HOST: &str = "127.0.0.1";
-
-/// The port when no port setting is set, as the launch.
-pub const DEFAULT_PORT: u16 = 13305;
 
 /// Lemonade labels of models that do not chat (image, speech, 3D, embedding and reranking
 /// models). A model with one of these labels and no `chat` label is left out: a coding session
@@ -58,13 +47,13 @@ const NON_CHAT_LABELS: [&str; 10] = [
 /// The server address a launch reaches. `Err` names the setting that is not a usable host or
 /// port. A setting that is blank or not UTF-8 is skipped, as the launch skips it.
 pub fn endpoint(cx: &CatalogContext<'_>) -> Result<BaseUrl, &'static str> {
-    let host = match setting(cx, &HOST_VARS) {
+    let host = match first_nonblank_setting(&HOST_VARS, |var| cx.var(var)) {
         None => DEFAULT_HOST.to_owned(),
-        Some((var, text)) => parse_lemonade_host(&text).ok_or(var)?,
+        Some((var, text)) => parse_lemonade_host(text.trim()).ok_or(var)?,
     };
-    let port = match setting(cx, &PORT_VARS) {
+    let port = match first_nonblank_setting(&PORT_VARS, |var| cx.var(var)) {
         None => DEFAULT_PORT,
-        Some((var, text)) => parse_port(&text).ok_or(var)?,
+        Some((var, text)) => parse_port(text.trim()).ok_or(var)?,
     };
     Ok(BaseUrl::http(host, port))
 }
@@ -78,17 +67,8 @@ fn parse_lemonade_host(text: &str) -> Option<String> {
     }
 }
 
-/// The first of `vars` that is set, valid UTF-8 and not blank, trimmed.
-fn setting(cx: &CatalogContext<'_>, vars: &[&'static str]) -> Option<(&'static str, String)> {
-    vars.iter().find_map(|&var| {
-        let value = cx.var(var)?.into_string().ok()?;
-        let value = value.trim();
-        (!value.is_empty()).then(|| (var, value.to_owned()))
-    })
-}
-
 /// The model ids in a `/v1/models` answer, sorted and without repeats. Models that Lemonade
-/// marks `"downloaded": false`, and models with only non-chat labels (`NON_CHAT_LABELS`), are
+/// marks `"downloaded": false`, and models with only non-chat labels ([`NON_CHAT_LABELS`]), are
 /// left out and counted as hidden. Rows without a usable `id` are skipped and counted. An
 /// answer that is not an object with a `data` list is an error.
 pub fn parse_models(
@@ -113,17 +93,6 @@ fn hidden(row: &Value) -> bool {
         .map(|labels| labels.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     !labels.contains(&"chat") && labels.iter().any(|label| NON_CHAT_LABELS.contains(label))
-}
-
-/// Whether `LemonadeCliAdapter::normalize_model` (`fl-wire`) passes `id` to `lemonade chat`
-/// unchanged: a plain model id, `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Any other id launches
-/// Lemonade's default model instead, so the catalog does not offer it.
-pub fn launchable(id: &str) -> bool {
-    id.len() <= 64
-        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 #[cfg(test)]
@@ -156,6 +125,14 @@ mod tests {
         assert_eq!(
             endpoint_with(&[("LEMONADE_HOST", "gpu-box"), ("LEMONADE_PORT", "8000")]).unwrap(),
             "http://gpu-box:8000/v1/models"
+        );
+        assert_eq!(
+            endpoint_with(&[
+                ("FL_LEMONADE_HOST", " \t::1 "),
+                ("FL_LEMONADE_PORT", " 8097 ")
+            ])
+            .unwrap(),
+            "http://[::1]:8097/v1/models"
         );
         // The FerroLoop settings win; a blank one is skipped.
         assert_eq!(
@@ -227,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn launchable_ids_match_the_wire_launch_rule() {
+    fn launchable_ids_match_the_terminal_launch_rule() {
         for ok in ["Gemma-4-26B-A4B-it-GGUF", "qwen3.5_9b", "7b"] {
             assert!(launchable(ok), "{ok}");
         }
