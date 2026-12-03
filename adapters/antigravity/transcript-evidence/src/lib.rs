@@ -1,4 +1,4 @@
-//! Native Antigravity display-text and step-index evidence.
+//! Native Antigravity display-text, step-index, and usage evidence.
 
 use serde_json::Value;
 
@@ -123,6 +123,102 @@ pub fn step_index(row: &Value) -> Option<u64> {
     row.get("step_index").and_then(Value::as_u64)
 }
 
+pub struct UsageEvidence<'a> {
+    pub step_index: Option<u64>,
+    pub kind: UsageKind<'a>,
+}
+
+pub enum UsageKind<'a> {
+    PlannerResponse(PlannerUsage<'a>),
+    Other {
+        has_token_fields: bool,
+        generic_result: Option<GenericResult<'a>>,
+    },
+}
+
+pub struct PlannerUsage<'a> {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub model: Option<&'a str>,
+    pub created_at: Option<&'a Value>,
+}
+
+/// Link fields from a native `GENERIC` result. Examine the launch timestamp
+/// before decoding its JSON result body, then examine the parent separately.
+pub struct GenericResult<'a> {
+    content: &'a str,
+}
+
+impl GenericResult<'_> {
+    pub fn launch_created_at(&self) -> Option<&str> {
+        self.content.lines().next()?.strip_prefix("Created At: ")
+    }
+
+    pub fn launch_conversation_id(&self) -> Option<String> {
+        let (_, object) = self
+            .content
+            .split_once("Created the following subagent:\n")?;
+        // The first JSON value must decode in full. The result can have trailing prose.
+        let Value::Object(mut result) = serde_json::Deserializer::from_str(object.trim_start())
+            .into_iter::<Value>()
+            .next()?
+            .ok()?
+        else {
+            return None;
+        };
+        match result.remove("conversationId")? {
+            Value::String(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn parent_conversation_id(&self) -> Option<&str> {
+        let (_, suffix) = self.content.split_once("Message sent to \"")?;
+        Some(suffix.split_once('"').map_or(suffix, |(id, _)| id))
+    }
+}
+
+/// Decode native row fields before the caller applies usage and replay policy.
+pub fn decode_usage(row: &Value) -> UsageEvidence<'_> {
+    let token_fields = [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+    ]
+    .map(|key| row.get(key));
+    let kind = match row.get("type").and_then(Value::as_str) {
+        Some("PLANNER_RESPONSE") => {
+            let [input, output, cache_read, cache_write] =
+                token_fields.map(|field| field.and_then(Value::as_u64));
+            UsageKind::PlannerResponse(PlannerUsage {
+                input,
+                output,
+                cache_read,
+                cache_write,
+                model: row.get("model").and_then(Value::as_str),
+                created_at: row.get("created_at"),
+            })
+        }
+        kind => UsageKind::Other {
+            has_token_fields: token_fields.iter().any(Option::is_some),
+            generic_result: if kind == Some("GENERIC") {
+                row.get("content")
+                    .and_then(Value::as_str)
+                    .map(|content| GenericResult { content })
+            } else {
+                None
+            },
+        },
+    };
+    UsageEvidence {
+        kind,
+        step_index: step_index(row),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepObservation {
     pub index: u64,
@@ -195,6 +291,84 @@ mod tests {
                 sequence.observe(&json!({"step_index": index})),
                 Some(StepObservation { index, rewound })
             );
+        }
+    }
+
+    #[test]
+    fn usage_fields_keep_key_presence_separate_from_unsigned_counters() {
+        let row = json!({
+            "type": "PLANNER_RESPONSE",
+            "step_index": "1",
+            "input_tokens": u64::MAX,
+            "output_tokens": -1,
+            "cache_read_tokens": 1.5,
+            "cache_write_tokens": "0",
+            "model": " unfiltered ",
+            "created_at": 123.5,
+        });
+        let evidence = decode_usage(&row);
+        assert_eq!(evidence.step_index, None);
+        let UsageKind::PlannerResponse(usage) = evidence.kind else {
+            panic!("expected a planner response");
+        };
+        assert_eq!(usage.input, Some(u64::MAX));
+        assert_eq!(usage.output, None);
+        assert_eq!(usage.cache_read, None);
+        assert_eq!(usage.cache_write, None);
+        assert_eq!(usage.model, Some(" unfiltered "));
+        assert_eq!(usage.created_at, row.get("created_at"));
+
+        for (row, expected) in [
+            (json!({"type": "FUTURE", "input_tokens": null}), true),
+            (
+                json!({"type": "planner_response", "cache_write_tokens": []}),
+                true,
+            ),
+            (
+                json!({"type": "FUTURE", "usage": {"input_tokens": 2}}),
+                false,
+            ),
+        ] {
+            assert!(matches!(
+                decode_usage(&row).kind,
+                UsageKind::Other { has_token_fields, generic_result: None }
+                    if has_token_fields == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn generic_links_use_strict_first_json_and_raw_parent_text() {
+        for (content, launch, parent) in [
+            (
+                "Created At: raw time\r\nCreated the following subagent:\n\u{2003}{\"conversationId\":\"\\u0069d\"}Message sent to \"parent\". Message sent to \"second\"",
+                Some("id"),
+                Some("parent"),
+            ),
+            (
+                "Created At: raw time\nCreated the following subagent:\n{\"conversationId\":\"id\",} {\"conversationId\":\"second\"}Message sent to \"unclosed",
+                None,
+                Some("unclosed"),
+            ),
+            (
+                "Created At: raw time\nCreated the following subagent:\n[{}] {\"conversationId\":\"second\"}",
+                None,
+                None,
+            ),
+        ] {
+            let row = json!({"type": "GENERIC", "content": content, "step_index": 2});
+            let evidence = decode_usage(&row);
+            assert_eq!(evidence.step_index, Some(2));
+            let UsageKind::Other {
+                generic_result: Some(result),
+                ..
+            } = evidence.kind
+            else {
+                panic!("expected a generic result");
+            };
+            assert_eq!(result.launch_created_at(), Some("raw time"));
+            assert_eq!(result.launch_conversation_id().as_deref(), launch);
+            assert_eq!(result.parent_conversation_id(), parent);
         }
     }
 }
