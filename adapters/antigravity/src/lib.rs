@@ -1,13 +1,19 @@
-//! Antigravity's native model catalog and hosted CLI version and update policy.
+//! Antigravity's native model catalog, terminal launch and CLI version policy.
 
 mod catalog;
+mod mcp;
+mod terminal;
 
 use std::path::Path;
 
 use ferrohost_contracts::{Doctor, VendorCliVersionProbe, valid_release_version};
 
-pub use catalog::{AntigravityCatalogAdapter, agy_cli_model_id, split_agy_thinking_suffix};
+pub use catalog::AntigravityCatalogAdapter;
+pub use ferrohost_antigravity_model_evidence::{agy_cli_model_id, split_agy_thinking_suffix};
+pub use mcp::AntigravityMcpAdapter;
+pub use terminal::{AGY_PROJECT_TRUST_PROMPT, AntigravityTerminalAdapter};
 
+const CLI_BINARY_NAME: &str = "agy";
 const AUTO_UPDATE_DISABLED: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// Version and update policy for the native `agy` CLI.
@@ -20,7 +26,7 @@ impl Doctor for AntigravityVersionAdapter {
     }
 
     fn cli_binary_name(&self) -> &'static str {
-        "agy"
+        CLI_BINARY_NAME
     }
 
     fn auto_update_disable_env(&self) -> Option<(&'static str, &'static str)> {
@@ -34,7 +40,7 @@ impl Doctor for AntigravityVersionAdapter {
     }
 
     fn manual_cli_version_probe(&self, executable: &Path) -> Option<VendorCliVersionProbe> {
-        (executable.file_name()? == "agy").then_some(VendorCliVersionProbe {
+        (executable.file_name()? == CLI_BINARY_NAME).then_some(VendorCliVersionProbe {
             env: &[AUTO_UPDATE_DISABLED],
             parse: valid_release_version,
         })

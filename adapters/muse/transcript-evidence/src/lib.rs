@@ -1,0 +1,334 @@
+//! Native display, model, token, and quota evidence from Muse transcript rows.
+
+use serde_json::Value;
+
+const RUNTIME_SESSION_TYPE: &str = "runtime.session";
+
+/// Display fields from one parsed Muse transcript row.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DisplayEvent<'a> {
+    UserIntent(Vec<&'a Value>),
+    PeerMessage(&'a str),
+    AssistantMessage(&'a str),
+    Reasoning(&'a str),
+    ToolCalls(&'a [Value]),
+    ToolResults(Vec<&'a str>),
+    RunFailed {
+        status: &'a str,
+        reason: Option<&'a str>,
+    },
+    RunCompleted,
+}
+
+/// Decode the exact native row types used in transcript display.
+pub fn display_event(row: &Value) -> Option<DisplayEvent<'_>> {
+    match row.get("payload_type").and_then(Value::as_str)? {
+        "runtime.user_intent.accepted" => {
+            let messages = row.pointer("/payload/model_messages")?.as_array()?;
+            let contents = messages.iter().filter_map(|message| message.get("content"));
+            Some(DisplayEvent::UserIntent(contents.collect()))
+        }
+        "peer_message.admission.requested" => {
+            trimmed_text(row.pointer("/payload/body")).map(DisplayEvent::PeerMessage)
+        }
+        RUNTIME_SESSION_TYPE if row.pointer("/payload/kind")?.as_str()? == "run" => {
+            let event = row.pointer("/payload/event")?;
+            match event.get("kind").and_then(Value::as_str)? {
+                "assistant_message_committed" => trimmed_text(event.get("text"))
+                    .filter(|text| *text != "[Previous turn ended without an assistant reply.]")
+                    .map(DisplayEvent::AssistantMessage),
+                "reasoning_summary_committed" => {
+                    trimmed_text(event.get("text")).map(DisplayEvent::Reasoning)
+                }
+                "assistant_tool_calls_committed" => {
+                    let calls = event.get("tool_calls")?.as_array()?;
+                    Some(DisplayEvent::ToolCalls(calls))
+                }
+                "tool_result_batch_committed" => {
+                    let results = event.get("results")?.as_array()?;
+                    let texts: Vec<_> = results
+                        .iter()
+                        .filter_map(|item| item.get("text").and_then(Value::as_str))
+                        .filter(|text| !text.trim().is_empty())
+                        .collect();
+                    (!texts.is_empty()).then_some(DisplayEvent::ToolResults(texts))
+                }
+                "terminal" => match event.get("terminal").and_then(Value::as_str)? {
+                    "completed" => Some(DisplayEvent::RunCompleted),
+                    status => {
+                        let status = status.trim();
+                        matches!(status, "failed" | "cancelled" | "aborted").then(|| {
+                            DisplayEvent::RunFailed {
+                                status,
+                                reason: trimmed_text(event.get("reason")),
+                            }
+                        })
+                    }
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn trimmed_text(value: Option<&Value>) -> Option<&str> {
+    let text = value?.as_str()?.trim();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Transcript events that set or clear the current quota exhaustion observation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum QuotaEvent {
+    ModelCompleted,
+    Exhausted {
+        reason: String,
+        observed_at: Option<Value>,
+    },
+}
+
+/// Decode quota events in file order, preserving the timestamp field as supplied.
+pub fn quota_events(transcript: &str) -> impl Iterator<Item = QuotaEvent> + '_ {
+    transcript.lines().filter_map(|line| {
+        let line = line.trim();
+        if !line.contains(RUNTIME_SESSION_TYPE) {
+            return None;
+        }
+        let mut row: Value = serde_json::from_str(line).ok()?;
+        if row.get("payload_type").and_then(Value::as_str) != Some(RUNTIME_SESSION_TYPE) {
+            return None;
+        }
+        let event = row.pointer_mut("/payload/event")?.as_object_mut()?;
+        match event.get("kind").and_then(Value::as_str)? {
+            "model_completed" => Some(QuotaEvent::ModelCompleted),
+            "model_failure_terminal_intent" | "failed" => {
+                let Value::String(reason) = event.remove("reason")? else {
+                    return None;
+                };
+                if !reason.contains("Subscription quota exhausted") {
+                    return None;
+                }
+                let row = row.as_object_mut()?;
+                let observed_at = row
+                    .remove("recorded_at")
+                    .or_else(|| row.remove("timestamp"));
+                Some(QuotaEvent::Exhausted {
+                    reason,
+                    observed_at,
+                })
+            }
+            _ => None,
+        }
+    })
+}
+
+/// Extract the first reset token from an exhaustion reason for the caller to parse.
+pub fn reset_token_from_reason(reason: &str) -> Option<&str> {
+    reason.split_once("resets at ")?.1.split_whitespace().next()
+}
+
+/// Return the most recent nonblank model ID in a session metadata row.
+pub fn latest_model_id(transcript: &str) -> Option<String> {
+    const METADATA_TYPE: &str = "runtime.session.metadata";
+    transcript
+        .lines()
+        .rev()
+        .filter(|line| line.contains(METADATA_TYPE))
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .filter(|row| row.get("payload_type").and_then(Value::as_str) == Some(METADATA_TYPE))
+        .find_map(|row| {
+            row.pointer("/payload/record/model_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+/// The context tokens and optional model reported by a completed call.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CompletedContextUsage {
+    pub used_tokens: u64,
+    pub reported_model: Option<String>,
+}
+
+/// Decode the newest completion with positive context usage from caller-supplied text.
+///
+/// Measured input plus output wins over the prompt estimate from the same event. The
+/// consumer can supply a model from session metadata when the completion omits it.
+pub fn latest_completed_context_usage(transcript: &str) -> Option<CompletedContextUsage> {
+    transcript
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| line.contains("\"model_completed\""))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|row| {
+            let event = completed_model_event(&row)?;
+            let counter = |field| event.pointer(field).and_then(Value::as_u64).unwrap_or(0);
+            let measured =
+                counter("/usage/input_tokens").saturating_add(counter("/usage/output_tokens"));
+            let used_tokens = if measured > 0 {
+                measured
+            } else {
+                counter("/estimated_prompt_tokens")
+            };
+            if used_tokens == 0 {
+                return None;
+            }
+            Some(CompletedContextUsage {
+                used_tokens,
+                reported_model: event
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_owned),
+            })
+        })
+}
+
+fn completed_model_event(row: &Value) -> Option<&Value> {
+    let event = row.pointer("/payload/event")?;
+    (event.get("kind").and_then(Value::as_str) == Some("model_completed")).then_some(event)
+}
+
+/// Evidence classification for an already parsed transcript row.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CompletedUsage<'a> {
+    OtherRow,
+    MissingUsage,
+    Observed(UsageObservation<'a>),
+}
+
+/// Token counts and the raw model label from a completed model call.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UsageObservation<'a> {
+    pub model: Option<&'a str>,
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+}
+
+/// Read the optional unsigned counters reported by a `model_completed` event.
+pub fn decode_completed_usage(row: &Value) -> CompletedUsage<'_> {
+    let Some(event) = completed_model_event(row) else {
+        return CompletedUsage::OtherRow;
+    };
+    let Some(usage) = event.get("usage").filter(|usage| usage.is_object()) else {
+        return CompletedUsage::MissingUsage;
+    };
+    let counter = |key| usage.get(key).and_then(Value::as_u64);
+    CompletedUsage::Observed(UsageObservation {
+        model: event.get("model").and_then(Value::as_str),
+        input: counter("input_tokens"),
+        output: counter("output_tokens"),
+        cache_read: counter("cache_read_tokens"),
+        cache_write: counter("cache_write_tokens"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn display_requires_run_rows_and_uses_exact_completion_status() {
+        let row = |kind, event| json!({"payload_type": "runtime.session", "payload": {"kind": kind, "event": event}});
+        let completed = json!({"kind": "terminal", "terminal": "completed"});
+        assert_eq!(display_event(&row("summary", &completed)), None);
+        assert_eq!(
+            display_event(&row("run", &completed)),
+            Some(DisplayEvent::RunCompleted)
+        );
+        let padded = json!({"kind": "terminal", "terminal": " completed "});
+        assert_eq!(display_event(&row("run", &padded)), None);
+        let failed = json!({"kind": "terminal", "terminal": " failed ", "reason": " cause "});
+        assert_eq!(
+            display_event(&row("run", &failed)),
+            Some(DisplayEvent::RunFailed {
+                status: "failed",
+                reason: Some("cause"),
+            })
+        );
+    }
+
+    #[test]
+    fn display_rejects_the_native_placeholder_and_preserves_nonblank_tool_result_text() {
+        let row = |event| json!({"payload_type": "runtime.session", "payload": {"kind": "run", "event": event}});
+        assert_eq!(
+            display_event(&row(json!({
+                "kind": "assistant_message_committed",
+                "text": " [Previous turn ended without an assistant reply.] ",
+            }))),
+            None
+        );
+        assert_eq!(
+            display_event(&row(json!({
+                "kind": "tool_result_batch_committed",
+                "results": [{"text": " first "}, {"text": " "}, {"text": 7}, {"text": "second\n"}],
+            }))),
+            Some(DisplayEvent::ToolResults(vec![" first ", "second\n"]))
+        );
+    }
+
+    #[test]
+    fn quota_source_prefilter_and_timestamp_presence_are_independent_of_display() {
+        let transcript = r#"
+{ malformed runtime.session
+{"payload_type":"different","payload":{"event":{"kind":"failed","reason":"runtime.session Subscription quota exhausted"}}}
+{"payload_type":"runtime.\u0073ession","payload":{"event":{"kind":"failed","reason":"Subscription quota exhausted"}}}
+{"payload_type":"runtime.session","payload":{"event":{"kind":"failed","reason":"subscription quota exhausted"}}}
+{"payload_type":"runtime.session","payload":{"kind":"summary","event":{"kind":"failed","reason":" Subscription quota exhausted "}},"recorded_at":null,"timestamp":71}
+{"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed"}}}
+{"payload_type":"runtime.session","payload":{"event":{"kind":"model_failure_terminal_intent","reason":"Subscription quota exhausted"}},"timestamp":72}
+"#;
+        assert_eq!(
+            quota_events(transcript).collect::<Vec<_>>(),
+            [
+                QuotaEvent::Exhausted {
+                    reason: " Subscription quota exhausted ".to_string(),
+                    observed_at: Some(Value::Null),
+                },
+                QuotaEvent::ModelCompleted,
+                QuotaEvent::Exhausted {
+                    reason: "Subscription quota exhausted".to_string(),
+                    observed_at: Some(json!(72)),
+                }
+            ]
+        );
+        assert_eq!(
+            reset_token_from_reason("quota resets at \t2099-01-01T00:00:00Z. later resets at 42"),
+            Some("2099-01-01T00:00:00Z.")
+        );
+        assert_eq!(reset_token_from_reason("quota resets at   "), None);
+    }
+
+    #[test]
+    fn completed_usage_keeps_native_label_and_optional_unsigned_counters() {
+        let row = serde_json::json!({"payload": {"event": {
+            "kind": "model_completed",
+            "model": " native label ",
+            "usage": {"input_tokens": 0, "output_tokens": 1.5, "cache_read_tokens": 3},
+        }}});
+        assert_eq!(
+            decode_completed_usage(&row),
+            CompletedUsage::Observed(UsageObservation {
+                model: Some(" native label "),
+                input: Some(0),
+                output: None,
+                cache_read: Some(3),
+                cache_write: None,
+            }),
+        );
+        for (kind, expected) in [
+            ("MODEL_COMPLETED", CompletedUsage::OtherRow),
+            ("model_completed", CompletedUsage::MissingUsage),
+        ] {
+            let row = serde_json::json!({"payload": {"event": {"kind": kind, "usage": null}}});
+            assert_eq!(decode_completed_usage(&row), expected);
+        }
+    }
+}

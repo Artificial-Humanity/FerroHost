@@ -110,6 +110,53 @@ impl std::str::FromStr for AutoApproval {
     }
 }
 
+/// How fl reaches the vendor process. Part of the change-class key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    Pty,
+    Print,
+    AppServer,
+    Msp,
+}
+
+/// Static native forms that the permission compiler can target for one vendor.
+/// Callers still supply the transport and facts of the selected launch.
+#[derive(Clone, Copy)]
+pub struct NativePermissionSupport {
+    transports: &'static [Transport],
+    auto_approvals: &'static [AutoApproval],
+}
+
+impl NativePermissionSupport {
+    /// The first reviewer is the vendor's default.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the reviewer list is empty.
+    pub const fn new(
+        transports: &'static [Transport],
+        auto_approvals: &'static [AutoApproval],
+    ) -> Self {
+        assert!(
+            !auto_approvals.is_empty(),
+            "native permission support requires a default reviewer"
+        );
+        Self {
+            transports,
+            auto_approvals,
+        }
+    }
+
+    pub const fn transports(self) -> &'static [Transport] {
+        self.transports
+    }
+
+    pub const fn auto_approvals(self) -> &'static [AutoApproval] {
+        self.auto_approvals
+    }
+}
+
 /// The sandbox axis.
 ///
 /// Moved from `fl_core::permissions` (#635), which re-exports it, because a catalog

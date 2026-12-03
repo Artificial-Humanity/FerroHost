@@ -1,0 +1,11 @@
+[package]
+name = "ferrohost-antigravity-connect-rpc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Native Antigravity language-server request syntax"
+
+[dependencies]
+serde_json.workspace = true

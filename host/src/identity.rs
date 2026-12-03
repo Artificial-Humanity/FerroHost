@@ -410,14 +410,19 @@ fn pidfd_send(fd: std::os::fd::RawFd, signal: i32) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn linux_identity(pid: u32) -> Result<ProcessIdentity, HostError> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            HostError::Io("esrch".into())
-        } else {
-            HostError::Io(err.to_string())
-        }
-    })?;
+    let text =
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(linux_stat_read_error)?;
     parse_stat(&text).ok_or_else(|| HostError::Io("stat".into()))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_stat_read_error(err: io::Error) -> HostError {
+    // Procfs can return ESRCH when the task disappears after the file opens.
+    if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) {
+        HostError::Io("esrch".into())
+    } else {
+        HostError::Io(err.to_string())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -514,7 +519,19 @@ fn is_gone(err: &HostError) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::parse_stat;
+    use super::{io, is_gone, linux_stat_read_error, parse_stat};
+
+    #[test]
+    fn proc_stat_disappearance_requests_pidfd_confirmation() {
+        for errno in [libc::ENOENT, libc::ESRCH] {
+            let err = linux_stat_read_error(io::Error::from_raw_os_error(errno));
+            assert!(is_gone(&err), "errno {errno} should reach the retry: {err}");
+        }
+        for errno in [libc::EACCES, libc::EPERM, libc::EIO] {
+            let err = linux_stat_read_error(io::Error::from_raw_os_error(errno));
+            assert!(!is_gone(&err), "errno {errno} should remain unproven");
+        }
+    }
 
     #[test]
     fn stat_comm_with_spaces_and_parens() {

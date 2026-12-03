@@ -15,16 +15,23 @@
 //! [`CatalogContext`].
 
 mod adapter;
+pub mod argv;
+mod attempt;
+pub mod attempt_output;
 mod catalog;
 mod doctor;
 mod error;
 mod identity;
 mod launch;
+mod mcp;
+mod mcp_target;
 mod permissions;
 mod screen;
 mod session;
+mod transcript_path;
 
 pub use adapter::Adapter;
+pub use attempt::{AttemptDialect, AttemptDialectRegistry, AttemptInvocation, AttemptOutput};
 pub use catalog::{
     AdapterDescriptor, Catalog, CatalogContext, CatalogError, CatalogRegistry, CatalogSource,
     ColourToken, EffortOption, MAX_DESCRIPTION_BYTES, MAX_EFFORTS_PER_MODEL, MAX_ID_BYTES,
@@ -40,8 +47,18 @@ pub use error::VendorAdapterError;
 pub use identity::AdapterIdentityBinding;
 pub use launch::{
     AttachOrResumeRequest, Launch, LaunchPrerequisiteRefusal, LaunchSignInIssue, LaunchSpec,
-    VendorDaemonLaunchEvidence, VendorLaunchOptions, VendorLaunchPlan, VendorLaunchRequest,
+    TerminalLaunch, VendorDaemonLaunchEvidence, VendorLaunchOptions, VendorLaunchPlan,
+    VendorLaunchRequest,
 };
-pub use permissions::{AutoApproval, Posture, RulePreset, SandboxChoice, UnenforcedDefaults};
-pub use screen::{Screen, StartupPromptRule};
-pub use session::{PostCompactionContext, Session, TeardownOutcome, TeardownTarget};
+pub use mcp::{Mcp, McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue, McpServer};
+pub use mcp_target::{McpProjectLayout, McpProjectTarget};
+pub use permissions::{
+    AutoApproval, NativePermissionSupport, Posture, RulePreset, SandboxChoice, Transport,
+    UnenforcedDefaults,
+};
+pub use screen::{Screen, StartupPromptRule, is_horizontal_rule_line};
+pub use session::{
+    AdapterReadiness, PostCompactionContext, Session, TeardownOutcome, TeardownTarget,
+    TurnDeliveryOutcome,
+};
+pub use transcript_path::validate_project_jsonl_transcript;

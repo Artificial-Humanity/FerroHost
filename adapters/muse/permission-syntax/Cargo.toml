@@ -1,0 +1,11 @@
+[package]
+name = "ferrohost-muse-permission-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Pure Muse permission argument and receipt syntax"
+
+[dependencies]
+ferrohost-contracts = { path = "../../../contracts" }
