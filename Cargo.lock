@@ -169,6 +169,7 @@ dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-codex-app-server-protocol",
  "ferrohost-codex-mcp-target",
+ "ferrohost-codex-model-evidence",
  "ferrohost-codex-terminal",
  "ferrohost-contracts",
  "libc",
@@ -390,6 +391,13 @@ name = "ferrohost-codex-mcp-target"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-codex-model-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

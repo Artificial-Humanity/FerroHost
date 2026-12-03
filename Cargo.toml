@@ -21,6 +21,7 @@ members = [
     "adapters/codex/attempt",
     "adapters/codex/config-syntax",
     "adapters/codex/mcp-target",
+    "adapters/codex/model-evidence",
     "adapters/codex/permission-syntax",
     "adapters/codex/route-evidence",
     "adapters/codex/terminal",

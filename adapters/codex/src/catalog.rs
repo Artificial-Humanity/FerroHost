@@ -15,6 +15,7 @@ use ferrohost_adapter_support::catalog::{
     ModelList, ParseError, ParseReport, ParsedCatalog, SkipReason, SkippedRow, context_window,
     effort, label, parse_efforts, trimmed_id,
 };
+use ferrohost_codex_model_evidence::{ModelCacheRow, model_rows};
 use ferrohost_contracts::{
     Adapter, AdapterDescriptor, Catalog, CatalogContext, ColourToken, EffortOption,
     MAX_JSON_SAFE_INTEGER, ModelOption, Provenance, VendorAdapterError, VendorCatalog,
@@ -145,12 +146,9 @@ fn parse_codex_models_cache(bytes: &[u8]) -> Result<ParsedCatalog, ParseError> {
     let root = root
         .as_object()
         .ok_or(ParseError::WrongShape("the top level is not a JSON object"))?;
-    let rows = root
-        .get("models")
-        .and_then(Value::as_array)
-        .ok_or(ParseError::WrongShape(
-            "`models` is missing or not an array",
-        ))?;
+    let rows = model_rows(root).ok_or(ParseError::WrongShape(
+        "`models` is missing or not an array",
+    ))?;
 
     let mut report = ParseReport::default();
     let fetched_at = match root.get("fetched_at").filter(|v| !v.is_null()) {
@@ -173,11 +171,12 @@ fn parse_codex_models_cache(bytes: &[u8]) -> Result<ParsedCatalog, ParseError> {
             report.skipped_rows.push(skip(SkipReason::NotAnObject));
             continue;
         };
-        if row.get("visibility").and_then(Value::as_str) != Some("list") {
+        let evidence = ModelCacheRow::from_object(row);
+        if !evidence.is_listed {
             report.hidden_rows += 1;
             continue;
         }
-        let id = match trimmed_id(row.get("slug").and_then(Value::as_str)) {
+        let id = match trimmed_id(evidence.slug) {
             Ok(id) => id,
             Err(reason) => {
                 report.skipped_rows.push(skip(reason));
@@ -203,7 +202,7 @@ fn parse_codex_models_cache(bytes: &[u8]) -> Result<ParsedCatalog, ParseError> {
             efforts,
             default_effort,
             effort_required: false,
-            context_window: context_window(row.get("context_window"), &mut report),
+            context_window: context_window(evidence.context_window, &mut report),
             selectable_windows: Vec::new(),
         };
         list.push(model, &mut report);

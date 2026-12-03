@@ -11,6 +11,7 @@ description = "Codex's FerroHost adapter"
 chrono.workspace = true
 ferrohost-adapter-support = { path = "../support" }
 ferrohost-codex-mcp-target = { path = "mcp-target" }
+ferrohost-codex-model-evidence = { path = "model-evidence" }
 ferrohost-codex-terminal = { path = "terminal" }
 ferrohost-contracts = { path = "../../contracts" }
 serde.workspace = true
