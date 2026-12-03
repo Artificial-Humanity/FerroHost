@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+pub mod control;
 pub mod transport;
 
 /// ConnectRPC service for Antigravity language-server procedures.
