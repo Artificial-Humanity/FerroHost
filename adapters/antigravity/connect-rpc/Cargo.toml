@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Native Antigravity language-server request syntax"
+description = "Native Antigravity language-server requests and loopback transport"
 
 [dependencies]
 serde_json.workspace = true
