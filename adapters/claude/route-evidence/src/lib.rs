@@ -1,11 +1,14 @@
-//! Claude transcript paths, native session records, and hook payloads.
+//! Claude transcript paths, native session records, hook payloads, and direct route evidence.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+mod direct_binding;
 pub mod hook;
+
+pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socket_pid};
 
 /// Environment marker set by the Claude Code harness.
 pub const CLI_MARKER_ENV: &str = "CLAUDECODE";
