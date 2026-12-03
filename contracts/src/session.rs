@@ -11,6 +11,46 @@ use crate::adapter::Adapter;
 use crate::error::VendorAdapterError;
 use crate::identity::AdapterIdentityBinding;
 
+/// Readiness and turn-state classification of a hosted vendor session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterReadiness {
+    #[default]
+    Unknown,
+    Starting,
+    ReadyIdle,
+    Busy,
+    Exiting,
+    Exited,
+}
+
+/// Three-valued delivery outcome distinguishing definite acceptance, definite pre-write
+/// refusal, and post-write ambiguity (`OutcomeUnknown`).
+///
+/// When `OutcomeUnknown` is returned, bytes may already have reached the vendor server or TUI;
+/// callers MUST NOT automatically retry or re-enqueue the same turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum TurnDeliveryOutcome {
+    Accepted { turn_id: Option<String> },
+    Rejected { reason: String },
+    OutcomeUnknown { stage: String, message: String },
+}
+
+impl TurnDeliveryOutcome {
+    pub fn is_accepted(&self) -> bool {
+        matches!(self, Self::Accepted { .. })
+    }
+
+    pub fn is_rejected(&self) -> bool {
+        matches!(self, Self::Rejected { .. })
+    }
+
+    pub fn is_outcome_unknown(&self) -> bool {
+        matches!(self, Self::OutcomeUnknown { .. })
+    }
+}
+
 /// Post-compaction transcript inspection summary for `--resume` eligibility and diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PostCompactionContext {

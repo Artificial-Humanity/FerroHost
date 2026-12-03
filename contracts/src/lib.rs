@@ -54,5 +54,8 @@ pub use permissions::{
     UnenforcedDefaults,
 };
 pub use screen::{Screen, StartupPromptRule};
-pub use session::{PostCompactionContext, Session, TeardownOutcome, TeardownTarget};
+pub use session::{
+    AdapterReadiness, PostCompactionContext, Session, TeardownOutcome, TeardownTarget,
+    TurnDeliveryOutcome,
+};
 pub use transcript_path::validate_project_jsonl_transcript;
