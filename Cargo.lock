@@ -131,6 +131,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-adapter-claude"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-adapter-support",
+ "ferrohost-contracts",
+]
+
+[[package]]
 name = "ferrohost-adapter-grok"
 version = "0.1.0"
 dependencies = [

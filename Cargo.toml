@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "adapters/antigravity",
+    "adapters/claude",
     "adapters/claude/terminal",
     "adapters/codex/terminal",
     "adapters/grok",

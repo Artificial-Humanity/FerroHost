@@ -1,0 +1,12 @@
+[package]
+name = "ferrohost-adapter-claude"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Claude Code vendor adapter for FerroHost"
+
+[dependencies]
+ferrohost-adapter-support = { path = "../support" }
+ferrohost-contracts = { path = "../../contracts" }
