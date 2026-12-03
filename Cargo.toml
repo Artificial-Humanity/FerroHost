@@ -30,6 +30,7 @@ members = [
     "adapters/grok/attempt",
     "adapters/grok/mcp-target",
     "adapters/grok/permission-syntax",
+    "adapters/grok/quota-evidence",
     "adapters/grok/route-evidence",
     "adapters/grok/terminal",
     "adapters/lemonade",
