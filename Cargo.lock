@@ -537,6 +537,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-muse-quota-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-muse-route-evidence"
 version = "0.1.0"
 

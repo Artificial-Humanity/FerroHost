@@ -44,6 +44,7 @@ members = [
     "adapters/muse/mcp-target",
     "adapters/muse/model-evidence",
     "adapters/muse/permission-syntax",
+    "adapters/muse/quota-evidence",
     "adapters/muse/route-evidence",
     "adapters/muse/terminal",
     "adapters/muse/transcript-evidence",

@@ -1,6 +1,36 @@
-//! Native Antigravity language-server quota responses.
+//! Antigravity language-server quota responses and quota override fields.
 
 use serde_json::Value;
+
+/// Plan and raw windows from an Antigravity compatibility quota override.
+#[derive(Debug)]
+pub struct OverrideAllowance<'a> {
+    pub tier: Option<&'a str>,
+    pub primary: Option<&'a Value>,
+    pub weekly: Option<&'a Value>,
+    pub primary_default_minutes: Option<u64>,
+}
+
+/// The first matching shape is authoritative, including null or malformed fields.
+pub fn override_allowance(value: &Value) -> OverrideAllowance<'_> {
+    let (root, primary_key, weekly_key, primary_default_minutes) =
+        if let Some(allowance) = value.get("allowance") {
+            (allowance, "window", "weekly", None)
+        } else if value.get("window").is_some() || value.get("weekly").is_some() {
+            (value, "window", "weekly", None)
+        } else {
+            (value, "primary_window", "secondary_window", Some(300))
+        };
+    OverrideAllowance {
+        tier: root
+            .get("tier")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty()),
+        primary: root.get(primary_key),
+        weekly: root.get(weekly_key),
+        primary_default_minutes,
+    }
+}
 
 /// One bucket from `RetrieveUserQuotaSummary`.
 #[derive(Debug)]
