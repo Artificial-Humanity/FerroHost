@@ -1,6 +1,8 @@
-//! Native Antigravity language-server request syntax.
+//! Native Antigravity language-server request syntax and loopback transport.
 
 use std::borrow::Cow;
+
+pub mod transport;
 
 /// ConnectRPC service for Antigravity language-server procedures.
 pub const LANGUAGE_SERVER_SERVICE: &str = "/exa.language_server_pb.LanguageServerService";
