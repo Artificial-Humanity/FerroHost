@@ -315,6 +315,13 @@ name = "ferrohost-antigravity-route-evidence"
 version = "0.1.0"
 
 [[package]]
+name = "ferrohost-antigravity-transcript-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-claude-attempt"
 version = "0.1.0"
 dependencies = [
@@ -493,6 +500,10 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
 ]
+
+[[package]]
+name = "ferrohost-grok-transcript-evidence"
+version = "0.1.0"
 
 [[package]]
 name = "ferrohost-lemonade-model-evidence"
