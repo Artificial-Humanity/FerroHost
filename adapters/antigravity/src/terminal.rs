@@ -1,10 +1,10 @@
+use ferrohost_antigravity_model_evidence::{
+    DEFAULT_EFFORT, MEDIUM_ONLY_MODEL, agy_cli_model_id, is_effort, split_agy_thinking_suffix,
+};
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, StartupPromptRule, TerminalLaunch};
 
 use crate::CLI_BINARY_NAME;
-use crate::catalog::{
-    DEFAULT_EFFORT, MEDIUM_ONLY_MODEL, agy_cli_model_id, is_effort, split_agy_thinking_suffix,
-};
 
 /// The text Antigravity prints when launching in an untrusted workspace directory.
 pub const AGY_PROJECT_TRUST_PROMPT: &str = "Do you trust the contents of this project?";

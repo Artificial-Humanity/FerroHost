@@ -143,6 +143,7 @@ name = "ferrohost-adapter-antigravity"
 version = "0.1.0"
 dependencies = [
  "ferrohost-antigravity-mcp-target",
+ "ferrohost-antigravity-model-evidence",
  "ferrohost-contracts",
 ]
 
@@ -289,6 +290,13 @@ name = "ferrohost-antigravity-mcp-target"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-antigravity-model-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
