@@ -68,7 +68,7 @@ fn parse_lemonade_host(text: &str) -> Option<String> {
 }
 
 /// The model ids in a `/v1/models` answer, sorted and without repeats. Models that Lemonade
-/// marks `"downloaded": false`, and models with only non-chat labels ([`NON_CHAT_LABELS`]), are
+/// marks `"downloaded": false`, and models with only non-chat labels (`NON_CHAT_LABELS`), are
 /// left out and counted as hidden. Rows without a usable `id` are skipped and counted. An
 /// answer that is not an object with a `data` list is an error.
 pub fn parse_models(
