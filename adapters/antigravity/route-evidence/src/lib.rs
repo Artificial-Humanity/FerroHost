@@ -215,6 +215,11 @@ pub fn compact_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
 
 pub use compact_transcript_path as host_fallback_transcript_path;
 
+/// Match either native CLI basename using exact case.
+pub fn is_cli_basename(basename: &str) -> bool {
+    matches!(basename, LEGACY_NAME | VENDOR_ID)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

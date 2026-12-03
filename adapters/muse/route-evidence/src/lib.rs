@@ -53,6 +53,11 @@ pub fn usage_transcript_session_id(path: &Path) -> Option<&str> {
     path.parent()?.file_name()?.to_str()
 }
 
+/// Match the versioned CLI prefix, with or without a suffix.
+pub fn is_versioned_cli_basename(basename: &str) -> bool {
+    basename.starts_with("muse-bin-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

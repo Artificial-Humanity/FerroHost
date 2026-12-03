@@ -199,6 +199,11 @@ pub fn first_system_message_is_subagent<'a>(
         .is_some_and(|content| content.contains("You are a Grok Build subagent"))
 }
 
+/// Match the native CLI variant prefix, with or without a suffix.
+pub fn is_cli_variant_basename(basename: &str) -> bool {
+    basename.starts_with("grok-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
