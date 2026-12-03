@@ -13,6 +13,9 @@ pub use terminal_prompt::{GrokTerminalPromptRoute, terminal_prompt_envelope};
 /// Canonical vendor name for Grok routes.
 pub const VENDOR_ID: &str = "grok";
 
+/// Prefix accepted before a native ID in legacy session lookups.
+pub const LEGACY_SESSION_ID_PREFIX: &str = "grok-";
+
 /// Persisted terminal binding, including the working directory outside the prompt projection.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -9,6 +9,9 @@ use serde::Deserialize;
 /// Canonical vendor name used in native hosted fallback session names.
 pub const VENDOR_ID: &str = "antigravity";
 
+/// Prefix accepted before a native ID in legacy session lookups.
+pub const LEGACY_SESSION_ID_PREFIX: &str = "agy-";
+
 /// Native payload of a persisted Antigravity route. The envelope carries the conversation ID.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
