@@ -238,7 +238,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-antigravity-permission-syntax"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+ "serde_json",
+]
+
+[[package]]
+name = "ferrohost-claude-settings-syntax"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-claude-terminal"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-codex-permission-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
@@ -262,6 +285,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-grok-permission-syntax"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
 name = "ferrohost-grok-terminal"
 version = "0.1.0"
 dependencies = [
@@ -270,6 +300,13 @@ dependencies = [
 
 [[package]]
 name = "ferrohost-lemonade-terminal"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-muse-permission-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",

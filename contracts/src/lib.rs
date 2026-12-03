@@ -44,6 +44,9 @@ pub use launch::{
     TerminalLaunch, VendorDaemonLaunchEvidence, VendorLaunchOptions, VendorLaunchPlan,
     VendorLaunchRequest,
 };
-pub use permissions::{AutoApproval, Posture, RulePreset, SandboxChoice, UnenforcedDefaults};
+pub use permissions::{
+    AutoApproval, NativePermissionSupport, Posture, RulePreset, SandboxChoice, Transport,
+    UnenforcedDefaults,
+};
 pub use screen::{Screen, StartupPromptRule};
 pub use session::{PostCompactionContext, Session, TeardownOutcome, TeardownTarget};
