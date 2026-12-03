@@ -1,5 +1,7 @@
 //! Native Antigravity route, transcript, and quota request facts.
 
+pub mod agentapi;
+
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
