@@ -28,6 +28,7 @@ members = [
     "adapters/codex/permission-syntax",
     "adapters/codex/route-evidence",
     "adapters/codex/terminal",
+    "adapters/codex/transcript-evidence",
     "adapters/codex/usage-evidence",
     "adapters/grok",
     "adapters/grok/attempt",
