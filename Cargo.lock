@@ -238,11 +238,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-antigravity-mcp-target"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
 name = "ferrohost-antigravity-permission-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
  "serde_json",
+]
+
+[[package]]
+name = "ferrohost-claude-mcp-target"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
 ]
 
 [[package]]
@@ -265,6 +279,13 @@ name = "ferrohost-codex-config-syntax"
 version = "0.1.0"
 dependencies = [
  "toml",
+]
+
+[[package]]
+name = "ferrohost-codex-mcp-target"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
 ]
 
 [[package]]
@@ -292,6 +313,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-grok-mcp-target"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
 name = "ferrohost-grok-permission-syntax"
 version = "0.1.0"
 dependencies = [
@@ -307,6 +335,13 @@ dependencies = [
 
 [[package]]
 name = "ferrohost-lemonade-terminal"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-muse-mcp-target"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",

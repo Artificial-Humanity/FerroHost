@@ -21,6 +21,7 @@ mod doctor;
 mod error;
 mod identity;
 mod launch;
+mod mcp_target;
 mod permissions;
 mod screen;
 mod session;
@@ -44,6 +45,7 @@ pub use launch::{
     TerminalLaunch, VendorDaemonLaunchEvidence, VendorLaunchOptions, VendorLaunchPlan,
     VendorLaunchRequest,
 };
+pub use mcp_target::{McpProjectLayout, McpProjectTarget};
 pub use permissions::{
     AutoApproval, NativePermissionSupport, Posture, RulePreset, SandboxChoice, Transport,
     UnenforcedDefaults,
