@@ -9,9 +9,8 @@ use ferrohost_contracts::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::VENDOR_ID;
 use crate::headless_wire::GrokHeadlessWireDialect;
-
-const VENDOR_ID: &str = "grok";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

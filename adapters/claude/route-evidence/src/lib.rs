@@ -3,12 +3,25 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 mod direct_binding;
 pub mod hook;
 
 pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socket_pid};
+
+/// Canonical vendor name for a persisted route envelope.
+pub const VENDOR_ID: &str = "claude";
+
+/// Native payload of a persisted Claude route. The envelope carries the session ID.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedRoutePayload {
+    pub pid: u32,
+    pub socket_path: PathBuf,
+    pub key_path: Option<PathBuf>,
+}
 
 /// Environment marker set by the Claude Code harness.
 pub const CLI_MARKER_ENV: &str = "CLAUDECODE";

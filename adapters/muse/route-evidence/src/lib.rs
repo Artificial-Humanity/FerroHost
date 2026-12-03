@@ -2,9 +2,23 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+
 mod terminal_prompt;
 
 pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
+
+/// Canonical vendor name for Muse routes.
+pub const VENDOR_ID: &str = "muse";
+
+/// Persisted terminal binding, including the working directory outside the prompt projection.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedRoutePayload {
+    pub cwd: Option<PathBuf>,
+    pub tmux_target: Option<String>,
+    pub tmux_pane: Option<String>,
+}
 
 /// Session ID exported by the Muse harness.
 pub const SESSION_ID_ENV: &str = "MUSE_SESSION_ID";

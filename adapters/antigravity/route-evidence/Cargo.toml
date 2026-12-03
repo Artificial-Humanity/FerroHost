@@ -6,3 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 description = "Native Antigravity route and transcript evidence"
+
+[dependencies]
+serde.workspace = true

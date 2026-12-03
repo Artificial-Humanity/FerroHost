@@ -9,7 +9,7 @@ use ferrohost_contracts::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const VENDOR_ID: &str = "muse";
+use crate::VENDOR_ID;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

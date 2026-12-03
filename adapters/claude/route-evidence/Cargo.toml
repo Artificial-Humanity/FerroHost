@@ -8,4 +8,5 @@ publish = false
 description = "Claude transcript paths and recorded pane evidence"
 
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true

@@ -2,8 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+
 /// Canonical vendor name used in native hosted fallback session names.
 pub const VENDOR_ID: &str = "antigravity";
+
+/// Native payload of a persisted Antigravity route. The envelope carries the conversation ID.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedRoutePayload {
+    pub ls_pid: Option<u32>,
+    pub ls_address: Option<String>,
+    pub csrf_token: Option<String>,
+    pub agentapi_exe: Option<PathBuf>,
+}
 
 const LEGACY_NAME: &str = "agy";
 

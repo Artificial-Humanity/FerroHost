@@ -1,12 +1,26 @@
 //! Native Grok transcript and terminal route evidence.
 
-use serde_json::Value;
 use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::Value;
 
 mod headless_wire;
 mod terminal_prompt;
 
 pub use terminal_prompt::{GrokTerminalPromptRoute, terminal_prompt_envelope};
+
+/// Canonical vendor name for Grok routes.
+pub const VENDOR_ID: &str = "grok";
+
+/// Persisted terminal binding, including the working directory outside the prompt projection.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedRoutePayload {
+    pub cwd: Option<PathBuf>,
+    pub tmux_target: Option<String>,
+    pub tmux_pane: Option<String>,
+}
 
 /// Session ID exported by the Grok harness.
 pub const SESSION_ID_ENV: &str = "GROK_SESSION_ID";
