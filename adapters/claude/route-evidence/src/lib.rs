@@ -8,8 +8,10 @@ use serde_json::Value;
 
 mod direct_binding;
 pub mod hook;
+mod messaging_key;
 
 pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socket_pid};
+pub use messaging_key::{read_claude_key, resolve_claude_key_path};
 
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "claude";
