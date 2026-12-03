@@ -31,6 +31,11 @@ pub fn config_path(config_home: &Path) -> PathBuf {
     config_home.join("config.toml")
 }
 
+/// Returns the default Codex configuration path under a caller-selected home.
+pub fn default_home_config_path(home: &Path) -> PathBuf {
+    home.join(".codex/config.toml")
+}
+
 /// The first configured candidate determines trust, including when the entry
 /// is malformed or specifies a denial. Candidate order is supplied by the caller.
 pub fn trusted_project_key<'a>(
