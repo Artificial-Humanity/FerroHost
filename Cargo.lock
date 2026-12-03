@@ -198,6 +198,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-codex-terminal"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
 name = "ferrohost-contracts"
 version = "0.1.0"
 dependencies = [
