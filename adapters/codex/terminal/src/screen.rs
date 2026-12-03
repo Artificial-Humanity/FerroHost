@@ -2,10 +2,31 @@
 
 use std::ops::Range;
 
+use ferrohost_contracts::{ReadinessEvidence, ScreenActivityEvidence, ScreenBlockerEvidence};
+
 const PROMPT_GLYPH: char = '›';
 
 /// Blank Codex composer prompt row.
 pub const EMPTY_COMPOSER_PROMPT_ROW: &str = "› ";
+
+pub(crate) fn readiness_evidence(normalized_screen: &str) -> ReadinessEvidence {
+    let rows: Vec<_> = normalized_screen.lines().collect();
+    let composer = composer_range(&rows);
+    // A located composer bounds the busy scan so text in an owner's draft is excluded.
+    let status_rows = &rows[..composer.as_ref().map_or(rows.len(), |range| range.start)];
+    let activity = if has_busy_status(status_rows) {
+        Some(ScreenActivityEvidence::Busy)
+    } else {
+        composer
+            .is_none()
+            .then_some(ScreenActivityEvidence::ComposerUnlocated)
+    };
+    ReadinessEvidence {
+        blocker: (composer.is_none() && has_sign_in_rows(&rows))
+            .then_some(ScreenBlockerEvidence::SignIn),
+        activity,
+    }
+}
 
 fn prompt_suffix(row: &str) -> Option<&str> {
     row.trim_start()

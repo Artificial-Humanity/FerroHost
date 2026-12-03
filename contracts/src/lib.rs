@@ -59,7 +59,10 @@ pub use permissions::{
     UnenforcedDefaults,
 };
 pub use route::RouteEnvelope;
-pub use screen::{Screen, StartupPromptRule, is_horizontal_rule_line};
+pub use screen::{
+    ReadinessEvidence, Screen, ScreenActivityEvidence, ScreenBlockerEvidence, StartupPromptRule,
+    is_horizontal_rule_line, strip_dialog_box_prefix,
+};
 pub use session::{
     AdapterReadiness, PostCompactionContext, Session, TeardownOutcome, TeardownTarget,
     TurnDeliveryOutcome,

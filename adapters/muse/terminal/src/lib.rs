@@ -1,7 +1,10 @@
 //! Native terminal behavior for the interactive Muse CLI.
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Posture, Screen, TerminalLaunch};
+use ferrohost_contracts::{
+    Adapter, Launch, LaunchSpec, Posture, ReadinessEvidence, Screen, ScreenBlockerEvidence,
+    TerminalLaunch,
+};
 
 /// The model the Muse launcher sends when no model is chosen.
 pub const MUSE_DEFAULT_MODEL: &str = "muse-wonder-full-1.0";
@@ -45,7 +48,15 @@ impl Launch for MuseTerminalAdapter {
     }
 }
 
-impl Screen for MuseTerminalAdapter {}
+impl Screen for MuseTerminalAdapter {
+    fn readiness_evidence(&self, normalized_screen: &str) -> Option<ReadinessEvidence> {
+        Some(ReadinessEvidence {
+            blocker: screen_is_hook_trust_dialog(normalized_screen)
+                .then_some(ScreenBlockerEvidence::Dialog),
+            activity: None,
+        })
+    }
+}
 
 impl TerminalLaunch for MuseTerminalAdapter {
     fn binary_env_var(&self) -> Option<&str> {

@@ -1,4 +1,7 @@
-use ferrohost_contracts::is_horizontal_rule_line;
+use ferrohost_contracts::{
+    ReadinessEvidence, ScreenActivityEvidence, ScreenBlockerEvidence, is_horizontal_rule_line,
+    strip_dialog_box_prefix,
+};
 
 use crate::ClaudeTerminalAdapter;
 
@@ -11,6 +14,18 @@ const LINE_SUFFIXES: [&str; 2] = ["lines]", "line]"];
 pub enum PartialPasteMarker {
     AwaitingLineCount,
     LineCount(usize),
+}
+
+pub(crate) fn readiness_evidence(normalized_screen: &str) -> ReadinessEvidence {
+    let lines: Vec<_> = normalized_screen.lines().collect();
+    ReadinessEvidence {
+        blocker: ClaudeTerminalAdapter::is_workspace_trust_dialog(
+            lines.iter().copied().map(strip_dialog_box_prefix),
+        )
+        .then_some(ScreenBlockerEvidence::DialogCandidate),
+        activity: ClaudeTerminalAdapter::is_main_turn_busy(&lines)
+            .then_some(ScreenActivityEvidence::Busy),
+    }
 }
 
 impl ClaudeTerminalAdapter {

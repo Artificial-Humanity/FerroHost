@@ -1,7 +1,7 @@
 //! Native Codex terminal launch and screen evidence.
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, TerminalLaunch};
+use ferrohost_contracts::{Adapter, Launch, LaunchSpec, ReadinessEvidence, Screen, TerminalLaunch};
 
 pub mod screen;
 
@@ -58,7 +58,11 @@ impl Launch for CodexTerminalAdapter {
     }
 }
 
-impl Screen for CodexTerminalAdapter {}
+impl Screen for CodexTerminalAdapter {
+    fn readiness_evidence(&self, normalized_screen: &str) -> Option<ReadinessEvidence> {
+        Some(screen::readiness_evidence(normalized_screen))
+    }
+}
 
 impl TerminalLaunch for CodexTerminalAdapter {
     fn binary_env_var(&self) -> Option<&str> {
