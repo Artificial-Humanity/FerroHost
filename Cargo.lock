@@ -268,6 +268,7 @@ name = "ferrohost-adapter-support"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "ferrohost-mcp-rendering",
  "libc",
  "serde_json",
  "tempfile",
@@ -326,6 +327,7 @@ name = "ferrohost-claude-mcp-target"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "ferrohost-mcp-rendering",
 ]
 
 [[package]]
@@ -400,6 +402,7 @@ name = "ferrohost-codex-mcp-target"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "ferrohost-mcp-rendering",
 ]
 
 [[package]]
@@ -459,6 +462,7 @@ name = "ferrohost-grok-mcp-target"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "ferrohost-mcp-rendering",
 ]
 
 [[package]]
@@ -509,6 +513,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-mcp-rendering"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
 name = "ferrohost-muse-attempt"
 version = "0.1.0"
 dependencies = [
@@ -520,6 +531,7 @@ name = "ferrohost-muse-mcp-target"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "ferrohost-mcp-rendering",
 ]
 
 [[package]]

@@ -1,8 +1,7 @@
 //! Grok's project MCP server fields in `[mcp_servers.<name>]`.
 
-use ferrohost_adapter_support::mcp::render_mcp_servers;
 use ferrohost_contracts::{Adapter, Mcp, McpConfig, McpServer};
-use ferrohost_grok_mcp_target::PROJECT_MCP_TARGET;
+use ferrohost_grok_mcp_target::{PROJECT_MCP_TARGET, render_project_server};
 
 #[derive(Debug)]
 pub struct GrokMcpAdapter;
@@ -19,7 +18,7 @@ impl Mcp for GrokMcpAdapter {
     }
 
     fn write_config<'a>(&self, server: McpServer<'a>) -> Result<McpConfig<'a>, String> {
-        render_mcp_servers(PROJECT_MCP_TARGET.title, server)
+        render_project_server(server)
     }
 }
 

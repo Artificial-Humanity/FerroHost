@@ -1,7 +1,6 @@
 //! Claude Code's project MCP server fields in `mcpServers` in `.mcp.json`.
 
-use ferrohost_adapter_support::mcp::render_json_mcp_servers;
-use ferrohost_claude_mcp_target::PROJECT_MCP_TARGET;
+use ferrohost_claude_mcp_target::{PROJECT_MCP_TARGET, render_project_server};
 use ferrohost_contracts::{Adapter, Mcp, McpConfig, McpServer};
 
 #[derive(Debug)]
@@ -19,7 +18,7 @@ impl Mcp for ClaudeMcpAdapter {
     }
 
     fn write_config<'a>(&self, server: McpServer<'a>) -> Result<McpConfig<'a>, String> {
-        Ok(render_json_mcp_servers(server))
+        render_project_server(server)
     }
 }
 

@@ -1,8 +1,7 @@
 //! Muse's project MCP server fields in `mcp_servers` in `.muse/settings.json`.
 
-use ferrohost_adapter_support::mcp::render_json_mcp_servers;
 use ferrohost_contracts::{Adapter, Mcp, McpConfig, McpServer};
-use ferrohost_muse_mcp_target::PROJECT_MCP_TARGET;
+use ferrohost_muse_mcp_target::{PROJECT_MCP_TARGET, render_project_server};
 
 #[derive(Debug)]
 pub struct MuseMcpAdapter;
@@ -19,7 +18,7 @@ impl Mcp for MuseMcpAdapter {
     }
 
     fn write_config<'a>(&self, server: McpServer<'a>) -> Result<McpConfig<'a>, String> {
-        Ok(render_json_mcp_servers(server))
+        render_project_server(server)
     }
 }
 

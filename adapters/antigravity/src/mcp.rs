@@ -1,10 +1,8 @@
 //! Antigravity's project MCP fields in `mcpServers` in `.agents/mcp_config.json`.
 //! Stdio servers inherit Antigravity's environment and remote headers are literal.
 
-use ferrohost_antigravity_mcp_target::PROJECT_MCP_TARGET;
-use ferrohost_contracts::{
-    Adapter, Mcp, McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue, McpServer,
-};
+use ferrohost_antigravity_mcp_target::{PROJECT_MCP_TARGET, render_project_server};
+use ferrohost_contracts::{Adapter, Mcp, McpConfig, McpServer};
 
 #[derive(Debug)]
 pub struct AntigravityMcpAdapter;
@@ -21,58 +19,7 @@ impl Mcp for AntigravityMcpAdapter {
     }
 
     fn write_config<'a>(&self, server: McpServer<'a>) -> Result<McpConfig<'a>, String> {
-        use McpConfigValue::{List, Map, Text};
-
-        match server {
-            McpServer::Stdio { command, args, env } => {
-                let mut fields = vec![("command", Text(command))];
-                if !args.is_empty() {
-                    fields.push(("args", List(args.iter().map(String::as_str).collect())));
-                }
-                let mut literals = Vec::new();
-                for (key, value) in env {
-                    match value {
-                        McpEnvValue::Literal(value) => literals.push((key, value.into())),
-                        McpEnvValue::Secret(var) if var == key => {}
-                        McpEnvValue::Secret(var) => {
-                            return Err(format!(
-                                "`env.{key}` reads the variable `{var}`, but a stdio server \
-                                 inherits Antigravity's environment, so a secret cannot be \
-                                 read under another name"
-                            ));
-                        }
-                    }
-                }
-                if !literals.is_empty() {
-                    fields.push(("env", Map(literals)));
-                }
-                Ok(fields)
-            }
-            McpServer::Http { url, headers } => {
-                let mut fields = vec![("serverUrl", Text(url))];
-                let mut literals = Vec::new();
-                for (header, value) in headers {
-                    match value {
-                        McpHeaderValue::Literal(value) => literals.push((header, value.into())),
-                        McpHeaderValue::Secret { .. } => {
-                            return Err(format!(
-                                "the header `{header}` is a secret, and Antigravity expands no \
-                                 `${{…}}` in a header, so a secret header cannot reach the server"
-                            ));
-                        }
-                    }
-                }
-                if !literals.is_empty() {
-                    fields.push(("headers", Map(literals)));
-                }
-                Ok(fields)
-            }
-            McpServer::Sse { .. } => Err(
-                "Antigravity does not support the legacy SSE transport; only a streamable \
-                 HTTP endpoint or a stdio server"
-                    .into(),
-            ),
-        }
+        render_project_server(server)
     }
 }
 
@@ -80,6 +27,7 @@ impl Mcp for AntigravityMcpAdapter {
 mod tests {
     use super::*;
     use McpConfigValue::{List, Map, Text};
+    use ferrohost_contracts::{McpConfigValue, McpEnvValue, McpHeaderValue};
 
     #[test]
     fn stdio_keeps_literal_order_and_inherits_same_name_secrets() {

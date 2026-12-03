@@ -9,6 +9,7 @@ description = "Shared support for FerroHost vendor adapters"
 
 [dependencies]
 ferrohost-contracts = { path = "../../contracts" }
+ferrohost-mcp-rendering = { path = "../mcp-rendering" }
 serde_json.workspace = true
 thiserror.workspace = true
 
