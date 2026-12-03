@@ -1,14 +1,22 @@
-//! Codex configuration paths, project trust, and approval policy interpretation.
+//! Codex configuration paths, model defaults, approval policy, and project trust.
 //! Callers choose the inputs, resolve the project and read the configuration.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub const HOME_ENV: &str = "CODEX_HOME";
+const CONFIG_HOME_DIR: &str = ".codex";
 
 /// Codex's configuration directory under a caller-selected home.
 pub fn default_config_home(home: &Path) -> PathBuf {
-    home.join(".codex")
+    home.join(CONFIG_HOME_DIR)
+}
+
+/// Find the nearest lexical Codex configuration directory containing a rollout.
+pub fn enclosing_config_home(rollout: &Path) -> Option<&Path> {
+    rollout
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == CONFIG_HOME_DIR))
 }
 
 /// Resolve the configuration directory for a launch. Relative directory inputs are
@@ -39,6 +47,21 @@ pub fn config_path(config_home: &Path) -> PathBuf {
 /// Returns the default Codex configuration path under a caller-selected home.
 pub fn default_home_config_path(home: &Path) -> PathBuf {
     home.join(".codex/config.toml")
+}
+
+/// The configured default model, with surrounding whitespace removed.
+pub fn configured_model(config: &toml::Table) -> Option<&str> {
+    nonempty_setting(config, "model")
+}
+
+/// The configured default reasoning effort, with surrounding whitespace removed.
+pub fn configured_reasoning_effort(config: &toml::Table) -> Option<&str> {
+    nonempty_setting(config, "model_reasoning_effort")
+}
+
+fn nonempty_setting<'a>(config: &'a toml::Table, key: &str) -> Option<&'a str> {
+    let value = config.get(key)?.as_str()?.trim();
+    (!value.is_empty()).then_some(value)
 }
 
 /// Codex's native approval behavior for an observed approval and sandbox pair.

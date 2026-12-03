@@ -15,24 +15,14 @@ use ferrohost_adapter_support::catalog::{
     ModelList, ParseError, ParseReport, ParsedCatalog, SkipReason, SkippedRow, context_window,
     effort, label, parse_efforts, trimmed_id,
 };
-use ferrohost_codex_model_evidence::{ModelCacheRow, model_rows};
+use ferrohost_codex_model_evidence::{
+    BUILT_IN_MODEL_IDS, DEFAULT_MODEL_CACHE_PATH, ModelCacheRow, model_rows,
+};
 use ferrohost_contracts::{
     Adapter, AdapterDescriptor, Catalog, CatalogContext, ColourToken, EffortOption,
     MAX_JSON_SAFE_INTEGER, ModelOption, Provenance, VendorAdapterError, VendorCatalog,
 };
 use serde_json::Value;
-
-/// The model cache the Codex CLI writes, relative to the home directory.
-const CODEX_MODELS_CACHE: &str = ".codex/models_cache.json";
-
-/// Models offered when the CLI cache is unavailable, in display order.
-const CODEX_BUILT_IN_MODELS: [&str; 5] = [
-    "gpt-6.1-terra",
-    "gpt-6.1-sol",
-    "gpt-6-astra",
-    "gpt-6-sol",
-    "gpt-6-luna",
-];
 
 /// Efforts offered for each built-in model. Codex chooses an effort for an unpinned launch.
 const CODEX_BUILT_IN_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
@@ -71,7 +61,7 @@ impl Catalog for CodexCatalogAdapter {
 
     fn built_in(&self) -> VendorCatalog {
         codex_catalog(
-            CODEX_BUILT_IN_MODELS
+            BUILT_IN_MODEL_IDS
                 .into_iter()
                 .map(|id| ModelOption {
                     id: id.to_owned(),
@@ -94,12 +84,12 @@ impl Catalog for CodexCatalogAdapter {
     /// ever put in an error.
     fn catalog(&self, cx: &CatalogContext<'_>) -> Result<VendorCatalog, VendorAdapterError> {
         let vendor = self.vendor_id();
-        let Some((bytes, meta)) = read_cache_file(cx, vendor, CODEX_MODELS_CACHE)? else {
+        let Some((bytes, meta)) = read_cache_file(cx, vendor, DEFAULT_MODEL_CACHE_PATH)? else {
             return Ok(self.built_in());
         };
         let protocol = |problem: &str| VendorAdapterError::Protocol {
             vendor: vendor.to_owned(),
-            reason: format!("codex model cache `~/{CODEX_MODELS_CACHE}` {problem}"),
+            reason: format!("codex model cache `~/{DEFAULT_MODEL_CACHE_PATH}` {problem}"),
         };
         let parsed = parse_codex_models_cache(&bytes).map_err(|error| {
             protocol(match error {
