@@ -9,9 +9,13 @@ use serde_json::Value;
 mod direct_binding;
 pub mod hook;
 mod messaging_key;
+#[cfg(unix)]
+mod peer_socket;
 
 pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socket_pid};
 pub use messaging_key::{read_claude_key, resolve_claude_key_path};
+#[cfg(unix)]
+pub use peer_socket::{PeerSocketError, send_peer_prompt};
 
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "claude";
