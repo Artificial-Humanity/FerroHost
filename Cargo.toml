@@ -18,6 +18,7 @@ members = [
     "adapters/claude/terminal",
     "adapters/claude/transcript-evidence",
     "adapters/codex",
+    "adapters/codex/app-server-client",
     "adapters/codex/app-server-protocol",
     "adapters/codex/attempt",
     "adapters/codex/config-syntax",
