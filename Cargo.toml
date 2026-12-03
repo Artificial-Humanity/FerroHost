@@ -6,6 +6,7 @@ members = [
     "adapters/lemonade",
     "adapters/local",
     "adapters/muse",
+    "adapters/muse/terminal",
     "adapters/ollama",
     "adapters/support",
     "contracts",

@@ -10,6 +10,7 @@ description = "Muse Code's FerroHost adapter"
 [dependencies]
 ferrohost-adapter-support = { path = "../support" }
 ferrohost-contracts = { path = "../../contracts" }
+ferrohost-muse-terminal = { path = "terminal" }
 
 [dev-dependencies]
 tempfile.workspace = true

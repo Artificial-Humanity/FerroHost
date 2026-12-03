@@ -171,6 +171,7 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-contracts",
+ "ferrohost-muse-terminal",
  "tempfile",
 ]
 
@@ -206,6 +207,13 @@ dependencies = [
 
 [[package]]
 name = "ferrohost-grok-terminal"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-muse-terminal"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",

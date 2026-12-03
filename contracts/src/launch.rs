@@ -324,6 +324,12 @@ pub trait TerminalLaunch: Launch + Screen {
     /// Native arguments that enable remote control.
     fn remote_control_args(&self) -> Vec<String>;
 
+    /// Extra native arguments to append to the compiled flags of a posture-only launch.
+    /// Callers with explicit permission arguments use those arguments as supplied.
+    fn posture_only_launch_args(&self, _posture: Posture) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Build the launch spec with an empty environment. Use the resolved `binary` and compiled
     /// `permission_args` as supplied. Callers can use [`Launch::check_thinking_level`] to check
     /// whether a requested level will be honored before constructing the spec.
