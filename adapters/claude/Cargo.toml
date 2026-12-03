@@ -9,6 +9,7 @@ description = "Claude Code vendor adapter for FerroHost"
 
 [dependencies]
 ferrohost-adapter-support = { path = "../support" }
+ferrohost-claude-terminal = { path = "terminal" }
 ferrohost-contracts = { path = "../../contracts" }
 serde_json.workspace = true
 

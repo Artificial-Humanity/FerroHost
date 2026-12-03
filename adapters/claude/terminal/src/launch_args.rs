@@ -1,9 +1,10 @@
 use ferrohost_contracts::VendorAdapterError;
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 
-use crate::REMOTE_CONTROL_ARG;
+use crate::{CLAUDE_BINARY, REMOTE_CONTROL_ARG};
 
-const CLAUDE_SUPPORTED_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Supported effort levels accepted by Claude.
+pub const CLAUDE_SUPPORTED_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 /// Split an optional trailing context-window tag such as `[1m]` or `[200k]` off a model ID.
 pub fn split_window_tag(id: &str) -> Option<(&str, &str)> {
@@ -30,7 +31,7 @@ pub fn plain_terminal_effort(level: Option<&str>) -> Option<&str> {
         .filter(|level| is_plain_model_id(level))
 }
 
-fn normalize_resume_model(model: Option<&str>) -> Result<Option<String>, String> {
+fn normalize_strict_model(model: Option<&str>) -> Result<Option<String>, String> {
     model
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -45,21 +46,44 @@ fn normalize_resume_model(model: Option<&str>) -> Result<Option<String>, String>
         .transpose()
 }
 
-fn normalize_resume_effort(level: Option<&str>) -> Result<Option<String>, String> {
-    let Some(raw) = level.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-    if raw.len() > 32 || !is_plain_model_id(raw) {
-        return Err(format!(
-            "thinking_effort `{raw}` is not a valid plain token"
-        ));
+/// Normalize a hosted effort token, lowercasing known levels and preserving custom tokens.
+pub fn plain_thinking_level(level: Option<&str>) -> Option<String> {
+    let trimmed = plain_terminal_effort(level)?;
+    if trimmed.len() > 32 {
+        return None;
     }
-    let lower = raw.to_ascii_lowercase();
+    let lower = trimmed.to_ascii_lowercase();
     if CLAUDE_SUPPORTED_EFFORTS.contains(&lower.as_str()) {
-        Ok(Some(lower))
+        Some(lower)
     } else {
-        Ok(Some(raw.to_owned()))
+        Some(trimmed.to_owned())
     }
+}
+
+fn normalize_strict_effort(level: Option<&str>) -> Result<Option<String>, String> {
+    level
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|raw| {
+            plain_thinking_level(Some(raw))
+                .ok_or_else(|| format!("thinking_effort `{raw}` is not a valid plain token"))
+        })
+        .transpose()
+}
+
+/// Validate Claude's hosted model and effort. Blank settings use Claude's own defaults.
+pub fn validate_hosted_config(
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(Option<String>, Option<String>), VendorAdapterError> {
+    let invalid = |reason| VendorAdapterError::InvalidConfig {
+        vendor: CLAUDE_BINARY.into(),
+        reason,
+    };
+    Ok((
+        normalize_strict_model(model).map_err(invalid)?,
+        normalize_strict_effort(effort).map_err(invalid)?,
+    ))
 }
 
 fn validate_session_id<'a>(raw: &'a str, operation: &str) -> Result<&'a str, VendorAdapterError> {
@@ -90,7 +114,8 @@ fn validate_session_id<'a>(raw: &'a str, operation: &str) -> Result<&'a str, Ven
     Ok(session_id)
 }
 
-fn display_name_for_persona(persona: &str) -> Option<String> {
+/// Convert a persona ID into a capitalized name for Claude's `--name` option.
+pub fn display_name_for_persona(persona: &str) -> Option<String> {
     let trimmed = persona.trim();
     if !is_plain_model_id(trimmed) {
         return None;
@@ -155,8 +180,8 @@ pub fn build_terminal_args(
         } => {
             let session_id = validate_session_id(session_id, "prepare_resume")
                 .map_err(|error| error.to_string())?;
-            let model = normalize_resume_model(model)?;
-            let effort = normalize_resume_effort(effort)?;
+            let model = normalize_strict_model(model)?;
+            let effort = normalize_strict_effort(effort)?;
             Ok(render_args(
                 remote_control,
                 permission_args,
@@ -166,6 +191,7 @@ pub fn build_terminal_args(
                     session_id,
                     persona,
                 },
+                true,
             ))
         }
     }
@@ -185,6 +211,25 @@ pub(crate) fn new_terminal_args(
         model.as_deref(),
         plain_terminal_effort(effort),
         launch,
+        true,
+    )
+}
+
+/// Build the arguments after the hosted executable. The caller validates the session ID and config.
+pub fn build_hosted_args(
+    remote_control: bool,
+    permission_args: &[String],
+    model: Option<&str>,
+    effort: Option<&str>,
+    launch: ClaudeTerminalLaunch<'_>,
+) -> Vec<String> {
+    render_args(
+        remote_control,
+        permission_args,
+        model,
+        effort,
+        launch,
+        false,
     )
 }
 
@@ -194,6 +239,7 @@ fn render_args(
     model: Option<&str>,
     effort: Option<&str>,
     launch: ClaudeTerminalLaunch<'_>,
+    preserve_blank_prompt: bool,
 ) -> Vec<String> {
     let mut args = Vec::new();
     // Keep the optional-value remote flag ahead of the permission flags.
@@ -230,7 +276,7 @@ fn render_args(
     if let Some(effort) = effort {
         args.extend(["--effort".to_owned(), effort.to_owned()]);
     }
-    if let Some(prompt) = prompt {
+    if let Some(prompt) = prompt.filter(|value| preserve_blank_prompt || !value.trim().is_empty()) {
         args.push(positional_prompt_argument(prompt));
     }
     args

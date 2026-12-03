@@ -6,12 +6,16 @@ mod launch_args;
 
 use launch_args::new_terminal_args;
 pub use launch_args::{
-    ClaudeTerminalLaunch, build_terminal_args, normalize_plain_model, plain_terminal_effort,
-    split_window_tag,
+    CLAUDE_SUPPORTED_EFFORTS, ClaudeTerminalLaunch, build_hosted_args, build_terminal_args,
+    display_name_for_persona, normalize_plain_model, plain_terminal_effort, plain_thinking_level,
+    split_window_tag, validate_hosted_config,
 };
 
-const CLAUDE_BINARY: &str = "claude";
-const CLAUDE_BINARY_ENV_VAR: &str = "FL_WIRE_CLAUDE_BIN";
+/// Default Claude executable name, including on Windows.
+pub const CLAUDE_BINARY: &str = "claude";
+
+/// Environment variable for the Claude executable override.
+pub const CLAUDE_BINARY_ENV_VAR: &str = "FL_WIRE_CLAUDE_BIN";
 const REMOTE_CONTROL_ARG: &str = "--remote-control";
 
 /// The modal Claude Code prints when auto mode asks to configure the environment.
