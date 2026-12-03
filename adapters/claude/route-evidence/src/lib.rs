@@ -1,4 +1,4 @@
-//! Claude transcript paths, native session records, hook payloads, and direct route evidence.
+//! Claude transcript paths, native session records, hook payloads, and direct messaging.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,29 @@ pub fn session_id(record: &Value) -> Option<&str> {
 /// The raw native messaging socket path.
 pub fn messaging_socket_path(record: &Value) -> Option<&str> {
     record.get("messagingSocketPath")?.as_str()
+}
+
+/// The raw peer token from a parsed native messaging key file.
+pub fn peer_token(key: &Value) -> Option<&str> {
+    key.get("peerToken")?.as_str()
+}
+
+/// Encode the newline-terminated auth and user frames for a Claude peer prompt.
+pub fn peer_prompt_payload(token: &str, sender: &str, body: &str) -> String {
+    let auth = serde_json::json!({
+        "type": "auth",
+        "token": token,
+    });
+    let user = serde_json::json!({
+        "type": "user",
+        "from": sender,
+        "priority": "next",
+        "message": {
+            "role": "user",
+            "content": body,
+        }
+    });
+    format!("{auth}\n{user}\n")
 }
 
 /// The raw session name.
@@ -167,6 +190,23 @@ mod tests {
         assert_eq!(session_status(&record), Some("  SHELL  "));
         assert_eq!(session_id(&serde_json::json!({"sessionId": 42})), None);
         assert_eq!(messaging_socket_path(&Value::Null), None);
+    }
+
+    #[test]
+    fn messaging_key_accepts_only_the_raw_peer_token_string() {
+        for token in ["", "  token\n"] {
+            assert_eq!(
+                peer_token(&serde_json::json!({"peerToken": token})),
+                Some(token)
+            );
+        }
+        for key in [
+            serde_json::json!({"peer_token": "other field"}),
+            serde_json::json!({"peerToken": null}),
+            serde_json::json!({"peerToken": 42}),
+        ] {
+            assert_eq!(peer_token(&key), None);
+        }
     }
 
     #[test]
