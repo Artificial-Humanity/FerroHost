@@ -3,6 +3,7 @@ members = [
     "adapters/antigravity",
     "adapters/claude",
     "adapters/claude/terminal",
+    "adapters/codex",
     "adapters/codex/terminal",
     "adapters/grok",
     "adapters/grok/terminal",
@@ -28,6 +29,7 @@ version = "0.1.0"
 
 [workspace.dependencies]
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 libc = "0.2"
 ring = "0.17"
 semver = "1.0"

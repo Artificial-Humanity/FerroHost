@@ -1,0 +1,17 @@
+[package]
+name = "ferrohost-adapter-codex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Codex's FerroHost adapter"
+
+[dependencies]
+chrono.workspace = true
+ferrohost-adapter-support = { path = "../support" }
+ferrohost-contracts = { path = "../../contracts" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

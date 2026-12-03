@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use ferrohost_contracts::{
-    EffortOption, MAX_ID_BYTES, MAX_JSON_SAFE_INTEGER, MAX_MODELS, MAX_SELECTABLE_WINDOWS,
-    ModelOption,
+    EffortOption, MAX_EFFORTS_PER_MODEL, MAX_ID_BYTES, MAX_JSON_SAFE_INTEGER, MAX_LABEL_BYTES,
+    MAX_MODELS, MAX_SELECTABLE_WINDOWS, ModelOption,
 };
 use serde_json::Value;
 use serde_json::error::Category;
@@ -122,6 +122,43 @@ pub fn trimmed_id(text: Option<&str>) -> Result<String, SkipReason> {
         return Err(SkipReason::ControlCharacter);
     }
     Ok(id.to_owned())
+}
+
+/// Trim an optional model label and truncate it at a character boundary. A label with a
+/// control character is dropped and counted.
+pub fn label(value: Option<&Value>, report: &mut ParseReport) -> Option<String> {
+    let text = value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    if has_control(text) {
+        report.control_character_labels += 1;
+        return None;
+    }
+    if text.len() <= MAX_LABEL_BYTES {
+        return Some(text.to_owned());
+    }
+    report.truncated_labels += 1;
+    let end = text.floor_char_boundary(MAX_LABEL_BYTES);
+    Some(text[..end].trim_end().to_owned())
+}
+
+/// Build efforts in display order, leaving out invalid, repeated and excess entries.
+pub fn parse_efforts(
+    candidates: impl IntoIterator<Item = Option<String>>,
+    report: &mut ParseReport,
+) -> Vec<EffortOption> {
+    let mut seen = BTreeSet::new();
+    let mut efforts = Vec::new();
+    for candidate in candidates {
+        match trimmed_id(candidate.as_deref()) {
+            Ok(id) if efforts.len() < MAX_EFFORTS_PER_MODEL && seen.insert(id.clone()) => {
+                efforts.push(effort(&id));
+            }
+            _ => report.skipped_efforts += 1,
+        }
+    }
+    efforts
 }
 
 /// Whether `text` contains a control character, which `validate()` refuses in ids and labels.
