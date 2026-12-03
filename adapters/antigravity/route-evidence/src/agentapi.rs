@@ -29,6 +29,8 @@ pub struct AgentApiSendPlan {
     pub executable: PathBuf,
     pub args: [OsString; 5],
     pub env_overrides: Vec<(OsString, OsString)>,
+    /// Unset fields rejected by endpoint selection even if present in the inherited environment.
+    pub env_removals: Vec<&'static str>,
 }
 
 impl fmt::Debug for AgentApiSendPlan {
@@ -84,11 +86,16 @@ impl AgentApiSendPlan {
             (CONVERSATION_ID_ENV.into(), conversation_id.into()),
             (AGENTAPI_EXE_ENV.into(), executable.as_os_str().to_owned()),
         ];
+        let mut env_removals = Vec::new();
         if let Some(address) = address {
             env_overrides.push((LS_ADDRESS_ENV.into(), address.into()));
+        } else {
+            env_removals.push(LS_ADDRESS_ENV);
         }
         if let Some(token) = token {
             env_overrides.push((CSRF_TOKEN_ENV.into(), token.into()));
+        } else {
+            env_removals.push(CSRF_TOKEN_ENV);
         }
 
         // A bare title would be read as the recipient. Keep exactly one title flag.
@@ -103,6 +110,7 @@ impl AgentApiSendPlan {
                 body.into(),
             ],
             env_overrides,
+            env_removals,
         }
     }
 }
@@ -253,6 +261,16 @@ mod tests {
             );
             assert_eq!(env_value(&plan, LS_ADDRESS_ENV), address);
             assert_eq!(env_value(&plan, CSRF_TOKEN_ENV), token);
+            assert_eq!(
+                plan.env_removals,
+                [
+                    address.is_none().then_some(LS_ADDRESS_ENV),
+                    token.is_none().then_some(CSRF_TOKEN_ENV),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+            );
         }
     }
 
