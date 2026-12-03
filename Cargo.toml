@@ -29,6 +29,7 @@ members = [
     "adapters/grok",
     "adapters/grok/attempt",
     "adapters/grok/mcp-target",
+    "adapters/grok/model-evidence",
     "adapters/grok/permission-syntax",
     "adapters/grok/quota-evidence",
     "adapters/grok/route-evidence",
