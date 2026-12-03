@@ -127,6 +127,20 @@ pub fn step_index(row: &Value) -> Option<u64> {
     row.get("step_index").and_then(Value::as_u64)
 }
 
+/// Keep the first physical row of a reset transcript only when it is step zero.
+/// Preserve the row's text and terminate it with a single LF.
+pub fn reset_transcript_content(raw: &str) -> String {
+    let Some(line) = raw.lines().next() else {
+        return String::new();
+    };
+    let row = serde_json::from_str::<Value>(line.trim()).ok();
+    if row.as_ref().and_then(step_index) == Some(0) {
+        format!("{line}\n")
+    } else {
+        String::new()
+    }
+}
+
 pub struct UsageEvidence<'a> {
     pub step_index: Option<u64>,
     pub kind: UsageKind<'a>,
@@ -329,6 +343,33 @@ mod tests {
             WrapperKind::Content
         );
         assert!(inspect_wrapper("quoted <USER_REQUEST>text</USER_REQUEST>").is_none());
+    }
+
+    #[test]
+    fn reset_transcript_preserves_only_a_step_zero_first_row() {
+        let first = " \t{\"type\":\"USER_INPUT\",\"step_index\":0,\"content\":\"🦀\"} \t";
+        assert_eq!(reset_transcript_content(first), format!("{first}\n"));
+        assert_eq!(
+            reset_transcript_content(&format!("{first}\r\n{{\"step_index\":2}}\r\n")),
+            format!("{first}\n")
+        );
+        for other_first in [
+            "",
+            " ",
+            "malformed",
+            r#"{}"#,
+            r#"{"step_index":"0"}"#,
+            r#"{"step_index":0.0}"#,
+            r#"{"step_index":-1}"#,
+            r#"{"step_index":1}"#,
+        ] {
+            assert_eq!(
+                reset_transcript_content(&format!("{other_first}\n{first}\n")),
+                "",
+                "first row: {other_first:?}"
+            );
+        }
+        assert_eq!(reset_transcript_content(""), "");
     }
 
     #[test]
