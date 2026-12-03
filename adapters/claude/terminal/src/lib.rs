@@ -1,0 +1,138 @@
+//! Native Claude terminal launch arguments and startup rules.
+
+use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, StartupPromptRule, TerminalLaunch};
+
+mod launch_args;
+
+use launch_args::new_terminal_args;
+pub use launch_args::{
+    ClaudeTerminalLaunch, build_terminal_args, normalize_plain_model, plain_terminal_effort,
+    split_window_tag,
+};
+
+const CLAUDE_BINARY: &str = "claude";
+const CLAUDE_BINARY_ENV_VAR: &str = "FL_WIRE_CLAUDE_BIN";
+const REMOTE_CONTROL_ARG: &str = "--remote-control";
+
+/// The modal Claude Code prints when auto mode asks to configure the environment.
+pub const CLAUDE_AUTO_MODE_PROMPT: &str = "Teach auto mode about your environment";
+
+/// The response to Claude's auto-mode introduction.
+pub const CLAUDE_AUTO_MODE_RULE: StartupPromptRule = StartupPromptRule {
+    match_text: CLAUDE_AUTO_MODE_PROMPT,
+    response_keys: "Escape",
+    warn_on_miss: false,
+};
+
+/// Native launch behavior for the interactive Claude terminal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClaudeTerminalAdapter;
+
+impl Adapter for ClaudeTerminalAdapter {
+    fn vendor_id(&self) -> &'static str {
+        CLAUDE_BINARY
+    }
+}
+
+impl Launch for ClaudeTerminalAdapter {
+    fn default_binary(&self) -> &str {
+        CLAUDE_BINARY
+    }
+
+    fn check_thinking_level(&self, _model: Option<&str>, _level: &str) -> Result<(), String> {
+        // Plain effort tokens pass through with or without an explicit model.
+        Ok(())
+    }
+}
+
+impl Screen for ClaudeTerminalAdapter {
+    fn startup_prompt_rules(&self) -> &[StartupPromptRule] {
+        std::slice::from_ref(&CLAUDE_AUTO_MODE_RULE)
+    }
+}
+
+impl TerminalLaunch for ClaudeTerminalAdapter {
+    fn binary_env_var(&self) -> Option<&str> {
+        Some(CLAUDE_BINARY_ENV_VAR)
+    }
+
+    fn normalize_model(&self, requested: Option<&str>) -> Option<String> {
+        normalize_plain_model(requested)
+    }
+
+    fn supports_remote_control(&self) -> bool {
+        true
+    }
+
+    fn remote_control_args(&self) -> Vec<String> {
+        vec![REMOTE_CONTROL_ARG.to_owned()]
+    }
+
+    fn build_launch_spec(
+        &self,
+        binary: String,
+        model: Option<&str>,
+        thinking_level: Option<&str>,
+        prompt: &str,
+        permission_args: Vec<String>,
+        remote_control: bool,
+    ) -> LaunchSpec {
+        let mut argv = vec![binary];
+        argv.extend(new_terminal_args(
+            remote_control,
+            &permission_args,
+            model,
+            thinking_level,
+            ClaudeTerminalLaunch::New {
+                session_id: None,
+                persona: "",
+                prompt,
+            },
+        ));
+        LaunchSpec {
+            argv,
+            env: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unbound_terminal_keeps_supplied_binary_permissions_and_prompt() {
+        let spec = ClaudeTerminalAdapter.build_launch_spec(
+            "/path with spaces/claude".into(),
+            Some(" opus[1m] "),
+            Some(" XHigh "),
+            "--fixture prompt\nnext line ",
+            vec!["--permission-mode".into(), "auto".into()],
+            true,
+        );
+        assert_eq!(
+            spec.argv,
+            [
+                "/path with spaces/claude",
+                "--remote-control",
+                "--permission-mode",
+                "auto",
+                "--model",
+                "opus[1m]",
+                "--effort",
+                "XHigh",
+                "Prompt: --fixture prompt\nnext line ",
+            ],
+        );
+        assert!(spec.env.is_empty());
+        let spec = ClaudeTerminalAdapter.build_launch_spec(
+            "claude".into(),
+            Some("opus[1M]"),
+            Some("--invalid"),
+            "",
+            Vec::new(),
+            false,
+        );
+        assert_eq!(spec.argv, ["claude", ""]);
+    }
+}

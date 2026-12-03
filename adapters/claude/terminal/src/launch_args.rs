@@ -1,0 +1,237 @@
+use ferrohost_contracts::VendorAdapterError;
+use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
+
+use crate::REMOTE_CONTROL_ARG;
+
+const CLAUDE_SUPPORTED_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// Split an optional trailing context-window tag such as `[1m]` or `[200k]` off a model ID.
+pub fn split_window_tag(id: &str) -> Option<(&str, &str)> {
+    let (base, tag) = id.split_at(id.rfind('[')?);
+    let inner = tag.strip_prefix('[')?.strip_suffix(']')?;
+    let (&unit, digits) = inner.as_bytes().split_last()?;
+    let valid = matches!(unit, b'k' | b'm')
+        && (1..=4).contains(&digits.len())
+        && digits.iter().all(u8::is_ascii_digit);
+    valid.then_some((base, tag))
+}
+
+/// Normalize a plain model ID, allowing a single trailing context-window tag.
+pub fn normalize_plain_model(requested: Option<&str>) -> Option<String> {
+    let id = requested?.trim();
+    let base = split_window_tag(id).map_or(id, |(base, _)| base);
+    is_plain_model_id(base).then(|| id.to_owned())
+}
+
+/// Trim a plain terminal effort token and preserve its case.
+pub fn plain_terminal_effort(level: Option<&str>) -> Option<&str> {
+    level
+        .map(str::trim)
+        .filter(|level| is_plain_model_id(level))
+}
+
+fn normalize_resume_model(model: Option<&str>) -> Result<Option<String>, String> {
+    model
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|raw| {
+            normalize_plain_model(Some(raw)).ok_or_else(|| {
+                format!(
+                    "model `{raw}` is not a valid plain Claude model ID \
+                     (expected plain model ID with optional [1m] or [200k] window tag)"
+                )
+            })
+        })
+        .transpose()
+}
+
+fn normalize_resume_effort(level: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = level.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.len() > 32 || !is_plain_model_id(raw) {
+        return Err(format!(
+            "thinking_effort `{raw}` is not a valid plain token"
+        ));
+    }
+    let lower = raw.to_ascii_lowercase();
+    if CLAUDE_SUPPORTED_EFFORTS.contains(&lower.as_str()) {
+        Ok(Some(lower))
+    } else {
+        Ok(Some(raw.to_owned()))
+    }
+}
+
+fn validate_session_id<'a>(raw: &'a str, operation: &str) -> Result<&'a str, VendorAdapterError> {
+    let session_id = raw.trim();
+    if session_id.is_empty() {
+        return Err(VendorAdapterError::MissingSessionIdentity {
+            vendor: "claude".into(),
+            reason: format!(
+                "Claude `{operation}` requires an explicit vendor_session_id; \
+                 --continue and newest-by-mtime fallback are forbidden"
+            ),
+        });
+    }
+    if session_id.len() > 128
+        || !session_id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(VendorAdapterError::InvalidConfig {
+            vendor: "claude".into(),
+            reason: format!("invalid Claude vendor_session_id `{session_id}` for `{operation}`"),
+        });
+    }
+    Ok(session_id)
+}
+
+fn display_name_for_persona(persona: &str) -> Option<String> {
+    let trimmed = persona.trim();
+    if !is_plain_model_id(trimmed) {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let first = chars.next()?;
+    let mut name = String::with_capacity(trimmed.len());
+    name.push(first.to_ascii_uppercase());
+    name.push_str(chars.as_str());
+    Some(name)
+}
+
+/// Inputs for a fresh or resumed Claude terminal launch.
+pub enum ClaudeTerminalLaunch<'a> {
+    New {
+        session_id: Option<&'a str>,
+        persona: &'a str,
+        prompt: &'a str,
+    },
+    Resume {
+        session_id: &'a str,
+        persona: &'a str,
+    },
+}
+
+/// Build the arguments after the executable. Fresh launches omit invalid model and effort tokens.
+/// Resumes require an explicit valid session ID and report invalid model or effort tokens.
+pub fn build_terminal_args(
+    remote_control: bool,
+    permission_args: &[String],
+    model: Option<&str>,
+    effort: Option<&str>,
+    launch: ClaudeTerminalLaunch<'_>,
+) -> Result<Vec<String>, String> {
+    match launch {
+        ClaudeTerminalLaunch::New {
+            session_id,
+            persona,
+            prompt,
+        } => {
+            let session_id = session_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(|id| validate_session_id(id, "prepare_launch"))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            Ok(new_terminal_args(
+                remote_control,
+                permission_args,
+                model,
+                effort,
+                ClaudeTerminalLaunch::New {
+                    session_id,
+                    persona,
+                    prompt,
+                },
+            ))
+        }
+        ClaudeTerminalLaunch::Resume {
+            session_id,
+            persona,
+        } => {
+            let session_id = validate_session_id(session_id, "prepare_resume")
+                .map_err(|error| error.to_string())?;
+            let model = normalize_resume_model(model)?;
+            let effort = normalize_resume_effort(effort)?;
+            Ok(render_args(
+                remote_control,
+                permission_args,
+                model.as_deref(),
+                effort.as_deref(),
+                ClaudeTerminalLaunch::Resume {
+                    session_id,
+                    persona,
+                },
+            ))
+        }
+    }
+}
+
+pub(crate) fn new_terminal_args(
+    remote_control: bool,
+    permission_args: &[String],
+    model: Option<&str>,
+    effort: Option<&str>,
+    launch: ClaudeTerminalLaunch<'_>,
+) -> Vec<String> {
+    let model = normalize_plain_model(model);
+    render_args(
+        remote_control,
+        permission_args,
+        model.as_deref(),
+        plain_terminal_effort(effort),
+        launch,
+    )
+}
+
+fn render_args(
+    remote_control: bool,
+    permission_args: &[String],
+    model: Option<&str>,
+    effort: Option<&str>,
+    launch: ClaudeTerminalLaunch<'_>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    // Keep the optional-value remote flag ahead of the permission flags.
+    if remote_control {
+        args.push(REMOTE_CONTROL_ARG.to_owned());
+    }
+    args.extend_from_slice(permission_args);
+
+    let (persona, prompt) = match launch {
+        ClaudeTerminalLaunch::New {
+            session_id,
+            persona,
+            prompt,
+        } => {
+            if let Some(session_id) = session_id {
+                args.extend(["--session-id".to_owned(), session_id.to_owned()]);
+            }
+            (session_id.map(|_| persona), Some(prompt))
+        }
+        ClaudeTerminalLaunch::Resume {
+            session_id,
+            persona,
+        } => {
+            args.extend(["--resume".to_owned(), session_id.to_owned()]);
+            (Some(persona), None)
+        }
+    };
+    if let Some(name) = persona.and_then(display_name_for_persona) {
+        args.extend(["--name".to_owned(), name]);
+    }
+    if let Some(model) = model {
+        args.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if let Some(effort) = effort {
+        args.extend(["--effort".to_owned(), effort.to_owned()]);
+    }
+    if let Some(prompt) = prompt {
+        args.push(positional_prompt_argument(prompt));
+    }
+    args
+}
