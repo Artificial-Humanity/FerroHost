@@ -1,9 +1,11 @@
-//! Native Claude terminal launch arguments and startup rules.
+//! Native Claude terminal launch, startup rules, and model context evidence.
 
 use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, StartupPromptRule, TerminalLaunch};
 
+mod context_evidence;
 mod launch_args;
 
+pub use context_evidence::{ClaudeContextEvidence, claude_context_evidence};
 use launch_args::new_terminal_args;
 pub use launch_args::{
     CLAUDE_SUPPORTED_EFFORTS, ClaudeTerminalLaunch, build_hosted_args, build_terminal_args,
