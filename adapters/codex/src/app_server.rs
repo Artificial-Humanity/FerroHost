@@ -22,7 +22,7 @@ use ferrohost_codex_app_server_protocol::{
 use ferrohost_contracts::valid_release_version;
 use ferrohost_contracts::{
     AdapterReadiness, LaunchPrerequisiteRefusal, LaunchSignInIssue, TeardownOutcome,
-    TurnDeliveryOutcome, VendorAdapterError, VendorDaemonLaunchEvidence,
+    TeardownTarget, TurnDeliveryOutcome, VendorAdapterError, VendorDaemonLaunchEvidence,
 };
 #[cfg(unix)]
 use ring::rand::{SecureRandom, SystemRandom};
@@ -72,6 +72,55 @@ const CODEX_DEFAULT_CHATGPT_USAGE_URL: &str = "https://chatgpt.com/backend-api/w
 
 #[cfg(unix)]
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// Resolve a hosted control endpoint from an explicit endpoint, a home override, or the
+/// ambient socket, Codex home and home variables in that order.
+pub fn resolve_hosted_control_socket(
+    explicit_endpoint: Option<&str>,
+    home_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(endpoint) = explicit_endpoint.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(
+            endpoint.strip_prefix("unix://").unwrap_or(endpoint),
+        ));
+    }
+    if let Some(home) = home_dir.filter(|path| !path.as_os_str().is_empty()) {
+        return Ok(codex_launch_control_socket(&home.join(".codex")));
+    }
+    let env_sock = std::env::var_os("FL_WIRE_CODEX_CONTROL_SOCK");
+    let env_codex_home = std::env::var_os("CODEX_HOME");
+    let env_home = std::env::var_os("HOME");
+    resolve_codex_control_socket(
+        env_sock.as_deref(),
+        env_codex_home.as_deref(),
+        env_home.as_deref(),
+    )
+}
+
+/// Archive the explicit owned thread in a hosted teardown target.
+pub fn archive_codex_target(
+    target: &TeardownTarget,
+    timeout: Duration,
+) -> Result<TeardownOutcome, VendorAdapterError> {
+    let thread_id = target
+        .vendor_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| VendorAdapterError::MissingSessionIdentity {
+            vendor: "codex".into(),
+            reason: "Codex archive requires an explicit owned thread_id".into(),
+        })?;
+    let sock = resolve_hosted_control_socket(
+        target.control_endpoint.as_deref(),
+        target.home_dir.as_deref(),
+    )
+    .map_err(|reason| VendorAdapterError::Transport {
+        vendor: "codex".into(),
+        reason,
+    })?;
+    archive_codex_thread(&sock, thread_id, timeout)
+}
 
 /// Resolve the Codex app-server control socket path from environment/home overrides.
 pub fn resolve_codex_control_socket(
@@ -2010,8 +2059,27 @@ mod tests {
             c.drain_until_eof();
         });
 
-        let outcome = archive_codex_thread(&sock, "thread-archive-99", CODEX_RPC_TIMEOUT)
-            .expect("archive succeeds");
+        let mut target = TeardownTarget {
+            binding: ferrohost_contracts::AdapterIdentityBinding::new(
+                "codex:test",
+                1,
+                "Test.codex",
+                None,
+            )
+            .with_vendor_session_id("other-thread"),
+            vendor_session_id: Some("  ".into()),
+            control_endpoint: Some(format!("  unix://{}  ", sock.display())),
+            home_dir: Some(tmp.path().to_owned()),
+        };
+        assert_eq!(
+            archive_codex_target(&target, CODEX_RPC_TIMEOUT),
+            Err(VendorAdapterError::MissingSessionIdentity {
+                vendor: "codex".into(),
+                reason: "Codex archive requires an explicit owned thread_id".into(),
+            })
+        );
+        target.vendor_session_id = Some("  thread-archive-99  ".into());
+        let outcome = archive_codex_target(&target, CODEX_RPC_TIMEOUT).expect("archive succeeds");
         assert_eq!(outcome, TeardownOutcome::Completed);
 
         let frames = server.join().unwrap();

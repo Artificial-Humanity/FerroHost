@@ -1,8 +1,97 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use ferrohost_claude_terminal::build_hosted_args;
+use ferrohost_claude_terminal::{build_hosted_args, validate_hosted_config, validate_session_id};
+use ferrohost_contracts::{
+    AttachOrResumeRequest, VendorAdapterError, VendorLaunchPlan, VendorLaunchRequest,
+};
 
-use crate::{CLAUDE_BINARY, ClaudeHostedLaunch};
+use crate::{CLAUDE_BINARY, CLAUDE_BINARY_ENV_VAR, ClaudeHostedLaunch};
+
+/// Prepare a new hosted Claude session with the caller's compiled permission arguments.
+/// The supplied vector is used verbatim, including when empty.
+pub fn prepare_hosted_launch(
+    request: &VendorLaunchRequest,
+    permission_args: Vec<String>,
+) -> Result<VendorLaunchPlan, VendorAdapterError> {
+    let (model, effort) =
+        validate_hosted_config(request.model.as_deref(), request.thinking_effort.as_deref())?;
+    let home_dir = request.home_dir.as_deref();
+    let binary = resolve_hosted_binary_from_env(home_dir);
+    let session_id = request
+        .binding
+        .vendor_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| validate_session_id(id, "prepare_launch"))
+        .transpose()?;
+    let argv = build_hosted_argv(
+        &binary,
+        request.remote_control,
+        &permission_args,
+        model.as_deref(),
+        effort.as_deref(),
+        ClaudeHostedLaunch::New {
+            session_id,
+            persona: &request.persona,
+            prompt: &request.initial_prompt,
+        },
+    );
+    Ok(VendorLaunchPlan {
+        vendor_id: CLAUDE_BINARY.to_owned(),
+        binary,
+        argv,
+        env: build_hosted_env(&request.persona, home_dir),
+        cwd: request.cwd.clone(),
+        remote_control: request.remote_control,
+        permission_args,
+    })
+}
+
+/// Prepare an explicit hosted Claude resume with the caller's compiled permission arguments.
+/// The supplied vector is used verbatim, including when empty.
+pub fn prepare_hosted_resume(
+    request: &AttachOrResumeRequest,
+    permission_args: Vec<String>,
+) -> Result<VendorLaunchPlan, VendorAdapterError> {
+    let session_id = validate_session_id(&request.vendor_session_id, "prepare_resume")?;
+    let (model, effort) =
+        validate_hosted_config(request.model.as_deref(), request.thinking_effort.as_deref())?;
+    let home_dir = request.home_dir.as_deref();
+    let binary = resolve_hosted_binary_from_env(home_dir);
+    let persona = request.persona.as_deref().unwrap_or("");
+    let argv = build_hosted_argv(
+        &binary,
+        request.remote_control,
+        &permission_args,
+        model.as_deref(),
+        effort.as_deref(),
+        ClaudeHostedLaunch::Resume {
+            session_id,
+            persona,
+        },
+    );
+    Ok(VendorLaunchPlan {
+        vendor_id: CLAUDE_BINARY.to_owned(),
+        binary,
+        argv,
+        env: build_hosted_env(persona, home_dir),
+        cwd: request.cwd.clone(),
+        remote_control: request.remote_control,
+        permission_args,
+    })
+}
+
+/// Resolve a hosted executable using the ambient binary override and home fallback.
+pub fn resolve_hosted_binary_from_env(home_dir: Option<&Path>) -> String {
+    let binary_override = std::env::var(CLAUDE_BINARY_ENV_VAR).ok();
+    let environment_home = std::env::var_os("HOME");
+    resolve_hosted_binary(
+        binary_override.as_deref(),
+        home_dir,
+        environment_home.as_deref().map(Path::new),
+    )
+}
 
 /// Resolve a hosted executable from the supplied override or selected home.
 pub fn resolve_hosted_binary(
@@ -26,6 +115,31 @@ pub fn resolve_hosted_binary(
         }
     }
     CLAUDE_BINARY.to_owned()
+}
+
+fn build_hosted_env(persona: &str, home_dir: Option<&Path>) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    let persona = persona.trim();
+    if !persona.is_empty() {
+        env.push(("AGENT_PERSONA".to_owned(), persona.to_owned()));
+    }
+    let home = home_dir
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    if let Some(home) = home {
+        let local_bin = home.join(".local").join("bin");
+        let current = std::env::var("PATH").unwrap_or_default();
+        let path = if std::env::split_paths(&current).any(|entry| entry == local_bin) {
+            current
+        } else if current.is_empty() {
+            format!("{}:/usr/local/bin:/usr/bin:/bin", local_bin.display())
+        } else {
+            format!("{}:{current}", local_bin.display())
+        };
+        env.push(("PATH".to_owned(), path));
+    }
+    env
 }
 
 /// Render hosted argv with the selected executable, validated config and precompiled permissions.

@@ -1,10 +1,39 @@
 use std::path::{Path, PathBuf};
 
 use ferrohost_codex_terminal::extend_launch_options;
-use ferrohost_contracts::VendorAdapterError;
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
+use ferrohost_contracts::{VendorAdapterError, VendorLaunchPlan, VendorLaunchRequest};
 
 use crate::{CODEX_BINARY, CODEX_BINARY_ENV_VAR};
+
+/// Prepare a hosted Codex launch with the caller's compiled permission arguments.
+/// The supplied vector is used verbatim, including when empty.
+pub fn prepare_hosted_launch(
+    request: &VendorLaunchRequest,
+    permission_args: Vec<String>,
+) -> Result<VendorLaunchPlan, VendorAdapterError> {
+    let (model, effort) =
+        validate_hosted_config(request.model.as_deref(), request.thinking_effort.as_deref())?;
+    let home_dir = request.home_dir.as_deref();
+    let binary = resolve_hosted_binary(home_dir);
+    let argv = build_hosted_argv(
+        &binary,
+        &permission_args,
+        request.remote_control,
+        model.as_deref(),
+        effort.as_deref(),
+        &request.initial_prompt,
+    );
+    Ok(VendorLaunchPlan {
+        vendor_id: CODEX_BINARY.to_owned(),
+        binary,
+        argv,
+        env: build_hosted_env(home_dir),
+        cwd: request.cwd.clone(),
+        remote_control: request.remote_control,
+        permission_args,
+    })
+}
 
 /// Resolve the hosted executable from the binary override or the selected home.
 pub fn resolve_hosted_binary(home_dir: Option<&Path>) -> String {
@@ -24,6 +53,24 @@ pub fn resolve_hosted_binary(home_dir: Option<&Path>) -> String {
         }
     }
     CODEX_BINARY.to_owned()
+}
+
+fn build_hosted_env(home_dir: Option<&Path>) -> Vec<(String, String)> {
+    // Injecting AGENT_PERSONA would give the shared app-server the first persona's
+    // identity for every subsequent Codex session.
+    let mut env = Vec::new();
+    let home = home_dir
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    if let Some(home) = home {
+        let local_bin = home.join(".local").join("bin");
+        let path = match std::env::var("PATH") {
+            Ok(current) if !current.is_empty() => format!("{}:{current}", local_bin.display()),
+            _ => format!("{}:/usr/local/bin:/usr/bin:/bin", local_bin.display()),
+        };
+        env.push(("PATH".to_owned(), path));
+    }
+    env
 }
 
 fn is_plain_hosted_effort(effort: &str) -> bool {

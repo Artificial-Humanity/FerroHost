@@ -16,6 +16,9 @@ pub use ferrohost_claude_terminal::{
 pub use ferrohost_contracts::argv::{
     is_plain_model_id, positional_prompt_argument as safe_positional_prompt,
 };
-pub use hosted_launch::{build_hosted_argv, resolve_hosted_binary};
+pub use hosted_launch::{
+    build_hosted_argv, prepare_hosted_launch, prepare_hosted_resume, resolve_hosted_binary,
+    resolve_hosted_binary_from_env,
+};
 pub use mcp::ClaudeMcpAdapter;
 pub use session::ClaudeSessionAdapter;

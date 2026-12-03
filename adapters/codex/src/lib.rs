@@ -7,12 +7,15 @@ mod hosted_launch;
 mod mcp;
 
 pub use app_server::{
-    CODEX_CONTROL_SOCKET_REL, CODEX_RPC_TIMEOUT, archive_codex_thread, interrupt_codex_turn,
-    preflight_hosted_codex_daemon, probe_codex_launch_auth, probe_codex_thread_readiness,
-    resolve_codex_control_socket, steer_codex_turn, submit_codex_turn,
+    CODEX_CONTROL_SOCKET_REL, CODEX_RPC_TIMEOUT, archive_codex_target, archive_codex_thread,
+    interrupt_codex_turn, preflight_hosted_codex_daemon, probe_codex_launch_auth,
+    probe_codex_thread_readiness, resolve_codex_control_socket, resolve_hosted_control_socket,
+    steer_codex_turn, submit_codex_turn,
 };
 pub use catalog::CodexCatalogAdapter;
 pub use doctor::CodexVersionAdapter;
 pub use ferrohost_codex_terminal::{CODEX_BINARY, CODEX_BINARY_ENV_VAR};
-pub use hosted_launch::{build_hosted_argv, resolve_hosted_binary, validate_hosted_config};
+pub use hosted_launch::{
+    build_hosted_argv, prepare_hosted_launch, resolve_hosted_binary, validate_hosted_config,
+};
 pub use mcp::CodexMcpAdapter;
