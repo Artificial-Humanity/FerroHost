@@ -8,7 +8,8 @@ use std::path::Path;
 
 use ferrohost_contracts::{Doctor, VendorCliVersionProbe, valid_release_version};
 
-pub use catalog::{AntigravityCatalogAdapter, agy_cli_model_id, split_agy_thinking_suffix};
+pub use catalog::AntigravityCatalogAdapter;
+pub use ferrohost_antigravity_model_evidence::{agy_cli_model_id, split_agy_thinking_suffix};
 pub use mcp::AntigravityMcpAdapter;
 pub use terminal::{AGY_PROJECT_TRUST_PROMPT, AntigravityTerminalAdapter};
 
