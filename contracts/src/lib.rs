@@ -56,7 +56,7 @@ pub use permissions::{
     AutoApproval, NativePermissionSupport, Posture, RulePreset, SandboxChoice, Transport,
     UnenforcedDefaults,
 };
-pub use screen::{Screen, StartupPromptRule};
+pub use screen::{Screen, StartupPromptRule, is_horizontal_rule_line};
 pub use session::{
     AdapterReadiness, PostCompactionContext, Session, TeardownOutcome, TeardownTarget,
     TurnDeliveryOutcome,
