@@ -43,7 +43,7 @@ fn stdio<'a>(
     let (mut literals, mut forwarded) = (Vec::new(), Vec::new());
     for (key, value) in env {
         match value {
-            McpEnvValue::Literal(value) => literals.push((key, value)),
+            McpEnvValue::Literal(value) => literals.push((key, value.into())),
             McpEnvValue::Secret(var) if var == key => forwarded.push(var),
             McpEnvValue::Secret(var) => {
                 return Err(format!(
@@ -72,8 +72,8 @@ fn http<'a>(
     let (mut literals, mut from_env, mut bearer) = (Vec::new(), Vec::new(), None);
     for (header, value) in headers {
         match value {
-            McpHeaderValue::Literal(value) => literals.push((header, value)),
-            McpHeaderValue::Secret { env, scheme: None } => from_env.push((header, env)),
+            McpHeaderValue::Literal(value) => literals.push((header, value.into())),
+            McpHeaderValue::Secret { env, scheme: None } => from_env.push((header, env.into())),
             McpHeaderValue::Secret {
                 env,
                 scheme: Some(scheme),
@@ -131,7 +131,10 @@ mod tests {
             [
                 ("command", Text("npx")),
                 ("args", List(vec!["-y", "tools"])),
-                ("env", Map(vec![("Z_MODE", "z"), ("A_MODE", "a")])),
+                (
+                    "env",
+                    Map(vec![("Z_MODE", "z".into()), ("A_MODE", "a".into())])
+                ),
                 ("env_vars", List(vec!["Z_TOKEN", "A_TOKEN"])),
             ]
         );
@@ -166,8 +169,11 @@ mod tests {
             [
                 ("url", Text("https://mcp.example.com")),
                 ("bearer_token_env_var", Text("AUTH_TOKEN")),
-                ("http_headers", Map(vec![("X-Client", "fl")])),
-                ("env_http_headers", Map(vec![("X-Token", "API_TOKEN")])),
+                ("http_headers", Map(vec![("X-Client", "fl".into())])),
+                (
+                    "env_http_headers",
+                    Map(vec![("X-Token", "API_TOKEN".into())])
+                ),
             ]
         );
     }

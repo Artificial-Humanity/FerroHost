@@ -1,9 +1,10 @@
 //! Project MCP server rendering. The caller owns catalog policy and config file edits.
 
 use crate::Adapter;
+use std::borrow::Cow;
 
 /// Validated catalog data for one server. Environment variables and headers retain their
-/// catalog order. Secret references contain environment variable names.
+/// caller-supplied order. Secret references contain environment variable names.
 #[derive(Debug)]
 pub enum McpServer<'a> {
     Stdio {
@@ -43,7 +44,8 @@ pub type McpConfig<'a> = Vec<(&'static str, McpConfigValue<'a>)>;
 pub enum McpConfigValue<'a> {
     Text(&'a str),
     List(Vec<&'a str>),
-    Map(Vec<(&'a str, &'a str)>),
+    /// Ordered entries whose values may be borrowed or constructed by the renderer.
+    Map(Vec<(&'a str, Cow<'a, str>)>),
 }
 
 pub trait Mcp: Adapter {
