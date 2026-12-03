@@ -10,22 +10,17 @@ use ferrohost_adapter_support::local_catalog::{
     BaseUrl, model_ids, parse_host, parse_json, parse_port,
 };
 use ferrohost_contracts::CatalogContext;
+pub use ferrohost_ollama_model_evidence::{DEFAULT_PORT, MODELS_PATH};
+use ferrohost_ollama_model_evidence::{catalog_id, rows};
 pub use ferrohost_ollama_terminal::{
     ENGINE, OLLAMA_DEFAULT_CLI_MODEL, OllamaTerminalAdapter, launchable,
 };
-use serde_json::Value;
 
 /// The engine name in model labels and error messages.
 pub const LABEL: &str = "Ollama";
 
-/// The model list: `{"models":[{"name":"llama3.2:latest","model":"llama3.2:latest",...}]}`.
-pub const MODELS_PATH: &str = "/api/tags";
-
 /// The setting that the `ollama` CLI reads for its server address.
 pub const HOST_VAR: &str = "OLLAMA_HOST";
-
-/// Ollama's port when `OLLAMA_HOST` names none and has no scheme.
-pub const DEFAULT_PORT: u16 = 11434;
 
 /// The server address a launch reaches: `OLLAMA_HOST` if set, else `http://127.0.0.1:11434`.
 /// Returns the setting name when its value is not valid UTF-8 or is not a usable address.
@@ -108,27 +103,15 @@ fn split_host_port(text: &str) -> Option<(&str, Option<&str>)> {
 }
 
 /// The model names in an `/api/tags` answer, sorted and without repeats. A row's name is its
-/// `name`, or its `model` when `name` is missing. Rows without a usable name are skipped and
+/// `name`, or its `model` when `name` is missing or null. Rows without a usable name are skipped and
 /// counted in `report`. An answer that is not an object with a `models` list is an error.
 pub fn parse_models(
     bytes: &[u8],
     report: &mut ParseReport,
 ) -> Result<BTreeSet<String>, ParseError> {
     let value = parse_json(bytes)?;
-    let rows = value
-        .get("models")
-        .and_then(Value::as_array)
-        .ok_or(ParseError::WrongShape("no `models` list"))?;
-    Ok(model_ids(
-        rows,
-        |row| {
-            row.get("name")
-                .filter(|v| !v.is_null())
-                .or(row.get("model"))
-        },
-        |_| false,
-        report,
-    ))
+    let rows = rows(&value).ok_or(ParseError::WrongShape("no `models` list"))?;
+    Ok(model_ids(rows, catalog_id, |_| false, report))
 }
 
 #[cfg(test)]
@@ -192,7 +175,8 @@ mod tests {
                 {"name":" qwen3:8b "},
                 "not an object",
                 {"name":"bad\u001b[2J"},
-                {"size":1}
+                {"size":1},
+                {"name":false,"model":"ignored"}
             ]}"#,
             &mut report,
         )
@@ -213,6 +197,7 @@ mod tests {
                 (4, SkipReason::NotAnObject),
                 (5, SkipReason::ControlCharacter),
                 (6, SkipReason::MissingId),
+                (7, SkipReason::MissingId),
             ]
         );
         for wrong in [&br#"{"data":[]}"#[..], b"[]", br#"{"models":{}}"#] {

@@ -10,5 +10,5 @@ description = "Ollama's FerroHost adapter"
 [dependencies]
 ferrohost-adapter-support = { path = "../support" }
 ferrohost-contracts = { path = "../../contracts" }
+ferrohost-ollama-model-evidence = { path = "model-evidence" }
 ferrohost-ollama-terminal = { path = "terminal" }
-serde_json.workspace = true

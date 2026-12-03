@@ -15,6 +15,8 @@ use ferrohost_adapter_support::local_catalog::{
     BaseUrl, model_ids, parse_host, parse_json, parse_port,
 };
 use ferrohost_contracts::CatalogContext;
+pub use ferrohost_lemonade_model_evidence::MODELS_PATH;
+use ferrohost_lemonade_model_evidence::{id_field, rows};
 use ferrohost_lemonade_terminal::first_nonblank_setting;
 pub use ferrohost_lemonade_terminal::{
     DEFAULT_HOST, DEFAULT_PORT, ENGINE, HOST_VARS, LEMONADE_DEFAULT_CLI_MODEL,
@@ -24,9 +26,6 @@ use serde_json::Value;
 
 /// The engine name in model labels and error messages.
 pub const LABEL: &str = "Lemonade";
-
-/// The model list: `{"data":[{"id":"Qwen3-8B-GGUF","labels":["reasoning"],"downloaded":true}]}`.
-pub const MODELS_PATH: &str = "/v1/models";
 
 /// Lemonade labels of models that do not chat (image, speech, 3D, embedding and reranking
 /// models). A model with one of these labels and no `chat` label is left out: a coding session
@@ -76,11 +75,8 @@ pub fn parse_models(
     report: &mut ParseReport,
 ) -> Result<BTreeSet<String>, ParseError> {
     let value = parse_json(bytes)?;
-    let rows = value
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or(ParseError::WrongShape("no `data` list"))?;
-    Ok(model_ids(rows, |row| row.get("id"), hidden, report))
+    let rows = rows(&value).ok_or(ParseError::WrongShape("no `data` list"))?;
+    Ok(model_ids(rows, id_field, hidden, report))
 }
 
 fn hidden(row: &Value) -> bool {
