@@ -5,4 +5,4 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Native Antigravity hosted fallback route evidence"
+description = "Native Antigravity route and transcript evidence"

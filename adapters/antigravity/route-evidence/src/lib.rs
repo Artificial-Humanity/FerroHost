@@ -1,4 +1,4 @@
-//! Lexical Antigravity route evidence for hosted fallback.
+//! Lexical Antigravity route and transcript evidence.
 
 use std::path::{Path, PathBuf};
 
@@ -21,6 +21,25 @@ pub fn host_fallback_persona_hint(conversation_id: &str) -> Option<&str> {
     conversation_id.strip_prefix(LEGACY_NAME)?.strip_prefix('-')
 }
 
+/// Return the default Usage discovery root with its legacy lexical spelling.
+pub fn usage_transcript_root(home: &Path) -> PathBuf {
+    home.join(".gemini/antigravity-cli/brain")
+}
+
+/// A compact Usage transcript has an exact basename at any depth below the brain.
+/// Its ID is the first component under the root, even for a file directly there.
+pub fn usage_compact_transcript_session_id<'a>(root: &Path, path: &'a Path) -> Option<&'a str> {
+    if path.file_name()?.to_str()? != "transcript.jsonl" {
+        return None;
+    }
+    path.strip_prefix(root)
+        .ok()?
+        .components()
+        .next()?
+        .as_os_str()
+        .to_str()
+}
+
 /// Build the compact transcript path from the raw conversation ID.
 pub fn host_fallback_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
     home.join(".gemini")
@@ -35,6 +54,26 @@ pub fn host_fallback_transcript_path(home: &Path, conversation_id: &str) -> Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_compact_transcript_uses_exact_basename_and_first_component() {
+        let root = Path::new("brain");
+        for (path, id) in [
+            (
+                "brain/ raw id /unusual/logs/transcript.jsonl",
+                Some(" raw id "),
+            ),
+            ("brain/transcript.jsonl", Some("transcript.jsonl")),
+            ("brain/session/transcript_full.jsonl", None),
+            ("brain/session/Transcript.jsonl", None),
+            ("other/session/transcript.jsonl", None),
+        ] {
+            assert_eq!(
+                usage_compact_transcript_session_id(root, Path::new(path)),
+                id
+            );
+        }
+    }
 
     #[test]
     fn hosted_fallback_persona_hints_preserve_legacy_spelling_and_precedence() {
