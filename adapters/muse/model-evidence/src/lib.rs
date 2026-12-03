@@ -1,5 +1,8 @@
 //! Evidence from the model-catalog files written by Muse.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +74,43 @@ pub fn context_limit_for_model(catalog: Value, model_id: &str) -> Option<u64> {
         .filter_map(CatalogRow::from_value)
         .filter(|row| row.model_id.and_then(Value::as_str) == Some(model_id))
         .find_map(|row| row.context_limit.and_then(Value::as_u64).filter(|&n| n > 0))
+}
+
+/// Find an exact session model's first positive context limit in native filename order.
+///
+/// The caller supplies the reader and its read limits. Session discovery includes hidden rows
+/// and accepts every lowercase JSON candidate in the nearest catalog directory.
+pub fn session_catalog_context_limit(
+    transcript_path: &Path,
+    model_id: &str,
+    mut read_catalog: impl FnMut(&Path) -> Option<Value>,
+) -> Option<u64> {
+    let catalog = session_catalog_dir(transcript_path)?;
+    let mut files: Vec<_> = fs::read_dir(catalog)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .find_map(|file| context_limit_for_model(read_catalog(file)?, model_id))
+}
+
+fn session_catalog_dir(transcript_path: &Path) -> Option<PathBuf> {
+    for ancestor in transcript_path.ancestors() {
+        let candidate = ancestor.join("model-catalog");
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        // Stop at the native data directory before checking any unrelated ancestor catalog.
+        if ancestor.file_name().is_some_and(|name| name == "muse")
+            || ancestor.join("sessions").is_dir()
+        {
+            break;
+        }
+    }
+    None
 }
 
 #[cfg(test)]

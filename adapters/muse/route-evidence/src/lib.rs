@@ -12,9 +12,14 @@ pub fn default_sessions_root(home: &Path) -> PathBuf {
     home.join(".local/share/muse/sessions")
 }
 
+/// Match the basename used by directory-backed Muse session transcripts.
+pub fn is_session_transcript(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some(SESSION_TRANSCRIPT)
+}
+
 /// The Usage ID comes from the immediate parent, including hidden or subagent directories.
 pub fn usage_transcript_session_id(path: &Path) -> Option<&str> {
-    if path.file_name()?.to_str()? != SESSION_TRANSCRIPT {
+    if !is_session_transcript(path) {
         return None;
     }
     path.parent()?.file_name()?.to_str()

@@ -145,6 +145,54 @@ pub fn latest_model_id(transcript: &str) -> Option<String> {
         })
 }
 
+/// The context tokens and optional model reported by a completed call.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CompletedContextUsage {
+    pub used_tokens: u64,
+    pub reported_model: Option<String>,
+}
+
+/// Decode the newest completion with positive context usage from caller-supplied text.
+///
+/// Measured input plus output wins over the prompt estimate from the same event. The
+/// consumer can supply a model from session metadata when the completion omits it.
+pub fn latest_completed_context_usage(transcript: &str) -> Option<CompletedContextUsage> {
+    transcript
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| line.contains("\"model_completed\""))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|row| {
+            let event = completed_model_event(&row)?;
+            let counter = |field| event.pointer(field).and_then(Value::as_u64).unwrap_or(0);
+            let measured =
+                counter("/usage/input_tokens").saturating_add(counter("/usage/output_tokens"));
+            let used_tokens = if measured > 0 {
+                measured
+            } else {
+                counter("/estimated_prompt_tokens")
+            };
+            if used_tokens == 0 {
+                return None;
+            }
+            Some(CompletedContextUsage {
+                used_tokens,
+                reported_model: event
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_owned),
+            })
+        })
+}
+
+fn completed_model_event(row: &Value) -> Option<&Value> {
+    let event = row.pointer("/payload/event")?;
+    (event.get("kind").and_then(Value::as_str) == Some("model_completed")).then_some(event)
+}
+
 /// Evidence classification for an already parsed transcript row.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CompletedUsage<'a> {
@@ -165,12 +213,9 @@ pub struct UsageObservation<'a> {
 
 /// Read the optional unsigned counters reported by a `model_completed` event.
 pub fn decode_completed_usage(row: &Value) -> CompletedUsage<'_> {
-    let Some(event) = row.pointer("/payload/event") else {
+    let Some(event) = completed_model_event(row) else {
         return CompletedUsage::OtherRow;
     };
-    if event.get("kind").and_then(Value::as_str) != Some("model_completed") {
-        return CompletedUsage::OtherRow;
-    }
     let Some(usage) = event.get("usage").filter(|usage| usage.is_object()) else {
         return CompletedUsage::MissingUsage;
     };
