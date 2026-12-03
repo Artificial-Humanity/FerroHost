@@ -1,4 +1,4 @@
-//! Pure Claude Code settings document and inline `--settings` syntax.
+//! Pure Claude Code settings, permission rules, and inline `--settings` syntax.
 
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 use serde_json::{Map, Value, json};
@@ -47,9 +47,47 @@ impl PermissionMode {
     }
 }
 
+/// A rule for the whole Bash tool.
+pub const BASH_TOOL_RULE: &str = "Bash";
+
+/// A rule for the whole WebFetch tool.
+pub const WEB_FETCH_TOOL_RULE: &str = "WebFetch";
+
+/// A rule for the whole WebSearch tool.
+pub const WEB_SEARCH_TOOL_RULE: &str = "WebSearch";
+
+/// Render a file-read rule for a path pattern chosen by the caller.
+pub fn read_rule(path: &str) -> String {
+    format!("Read({path})")
+}
+
 /// Claude matches all file-editing tools with `Edit` and ignores a separate `Write` rule.
 pub fn write_rules(path: &str) -> [String; 1] {
     [format!("Edit({path})")]
+}
+
+/// Render a Bash rule for a command pattern chosen by the caller.
+pub fn bash_rule(pattern: &str) -> String {
+    format!("{BASH_TOOL_RULE}({pattern})")
+}
+
+/// Render the exact and trailing-arguments forms of a caller-selected argument prefix.
+pub fn bash_prefix_rules(argv: &[String]) -> [String; 2] {
+    let prefix = argv.join(" ");
+    [bash_rule(&prefix), bash_rule(&format!("{prefix} *"))]
+}
+
+/// Render a WebFetch rule for an exact domain.
+pub fn web_fetch_domain_rule(domain: &str) -> String {
+    format!("{WEB_FETCH_TOOL_RULE}(domain:{domain})")
+}
+
+/// Render a rule for an MCP server or for one of its tools.
+pub fn mcp_rule(server: &str, tool: Option<&str>) -> String {
+    match tool {
+        Some(tool) => format!("mcp__{server}__{tool}"),
+        None => format!("mcp__{server}"),
+    }
 }
 
 /// Renders already compiled permission lists as a Claude settings document.
@@ -161,6 +199,33 @@ fn merge_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renders_claude_compatible_rules_with_exact_spellings() {
+        assert_eq!(read_rule("./src/**/*.rs"), "Read(./src/**/*.rs)");
+        assert_eq!(
+            read_rule("//opt/shared space/**"),
+            "Read(//opt/shared space/**)"
+        );
+        assert_eq!(BASH_TOOL_RULE, "Bash");
+        assert_eq!(bash_rule("cargo test *"), "Bash(cargo test *)");
+        assert_eq!(
+            bash_prefix_rules(&["git".into(), "status".into()]),
+            ["Bash(git status)", "Bash(git status *)"]
+        );
+        assert_eq!(bash_prefix_rules(&[]), ["Bash()", "Bash( *)"]);
+        assert_eq!(WEB_FETCH_TOOL_RULE, "WebFetch");
+        assert_eq!(WEB_SEARCH_TOOL_RULE, "WebSearch");
+        assert_eq!(
+            web_fetch_domain_rule("example.com"),
+            "WebFetch(domain:example.com)"
+        );
+        assert_eq!(mcp_rule("repo-tools", None), "mcp__repo-tools");
+        assert_eq!(
+            mcp_rule("repo-tools", Some("read_file")),
+            "mcp__repo-tools__read_file"
+        );
+    }
 
     #[test]
     fn empty_permissions_have_no_native_document() {
