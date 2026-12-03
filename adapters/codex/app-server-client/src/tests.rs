@@ -1032,6 +1032,25 @@ fn masked_server_frame_is_an_error_through_the_client() {
 }
 
 #[test]
+fn deadline_reader_drains_buffered_reply_after_peer_disconnects() {
+    let (stream, mut peer) = UnixStream::pair().unwrap();
+    peer.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+        .unwrap();
+    drop(peer);
+
+    let mut reader = DeadlineReader {
+        stream: &stream,
+        deadline: Instant::now() + SHORT,
+    };
+    assert!(
+        read_http_headers(&mut reader)
+            .unwrap()
+            .starts_with("HTTP/1.1 403 Forbidden\r\n")
+    );
+    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
 fn handshake_rejection_is_an_error() {
     let dir = TempDir::new().unwrap();
     let (sock, server) = spawn(dir.path(), |c| {

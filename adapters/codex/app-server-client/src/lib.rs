@@ -861,8 +861,44 @@ fn write_with_deadline(stream: &UnixStream, mut bytes: &[u8], deadline: Instant)
     result.and(restored)
 }
 
-/// Reads from a socket under an overall deadline: before every read it re-arms the socket read
-/// timeout to the time left (at most `IO_TIMEOUT`) and fails with `TimedOut` once none is left.
+fn read_with_timeout(
+    mut stream: &UnixStream,
+    buf: &mut [u8],
+    timeout: Duration,
+) -> io::Result<usize> {
+    match stream.set_read_timeout(Some(timeout)) {
+        Ok(()) => stream.read(buf),
+        #[cfg(target_vendor = "apple")]
+        Err(timeout_error) if timeout_error.raw_os_error() == Some(libc::EINVAL) => {
+            use std::os::fd::AsRawFd;
+
+            // Darwin rejects SO_RCVTIMEO after the peer disconnects, even when the receive
+            // queue still holds data. A nonblocking receive can drain it or observe EOF.
+            // SAFETY: the stream owns a live socket and buf is writable for its full length.
+            let received = unsafe {
+                libc::recv(
+                    stream.as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if received >= 0 {
+                return Ok(received as usize);
+            }
+            let read_error = io::Error::last_os_error();
+            if read_error.kind() == io::ErrorKind::WouldBlock {
+                Err(timeout_error)
+            } else {
+                Err(read_error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Reads from a socket under an overall deadline: before every read it computes the time left
+/// (at most `IO_TIMEOUT`) and fails with `TimedOut` once none is left.
 struct DeadlineReader<'a> {
     stream: &'a UnixStream,
     deadline: Instant,
@@ -874,8 +910,7 @@ impl Read for DeadlineReader<'_> {
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_read_timeout(Some(left.min(IO_TIMEOUT)))?;
-        self.stream.read(buf)
+        read_with_timeout(self.stream, buf, left.min(IO_TIMEOUT))
     }
 }
 
@@ -964,11 +999,8 @@ impl Conn {
                 self.rbuf.drain(..used);
                 return Ok(frame);
             }
-            self.stream
-                .set_read_timeout(Some(self.io_budget()?))
-                .map_err(io_err)?;
             let mut chunk = [0u8; 8192];
-            match self.stream.read(&mut chunk) {
+            match read_with_timeout(&self.stream, &mut chunk, self.io_budget()?) {
                 Ok(0) => return Err("Codex app-server closed the connection".to_string()),
                 Ok(n) => self.rbuf.extend_from_slice(&chunk[..n]),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -1212,10 +1244,6 @@ fn truncate(text: &str, max_chars: usize) -> String {
 
 fn timed_out() -> String {
     "timed out waiting for the Codex app-server".to_string()
-}
-
-fn io_err(e: io::Error) -> String {
-    format!("Codex app-server socket error: {e}")
 }
 
 fn io_failure(doing: &str, e: &io::Error) -> String {
