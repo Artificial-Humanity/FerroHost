@@ -1,10 +1,12 @@
-//! Decodes usage evidence from native Codex transcript rows.
+//! Decodes native Codex usage and account plan evidence.
 
 use serde_json::Value;
 
 mod quota;
 
-pub use quota::{QuotaRecord, QuotaWindowEvidence, normalize_codex_plan, quota_records};
+pub use quota::{
+    QuotaRecord, QuotaWindowEvidence, account_plan_from_auth, normalize_codex_plan, quota_records,
+};
 
 /// Counters reported in a Codex usage object. Missing or invalid numbers remain absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
