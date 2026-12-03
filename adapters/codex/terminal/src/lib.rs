@@ -1,8 +1,9 @@
-//! Native Codex terminal launch and screen evidence.
+//! Native Codex terminal launch, delivery syntax, and screen evidence.
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 use ferrohost_contracts::{Adapter, Launch, LaunchSpec, ReadinessEvidence, Screen, TerminalLaunch};
 
+pub mod delivery;
 pub mod screen;
 
 /// Default Codex executable name.
