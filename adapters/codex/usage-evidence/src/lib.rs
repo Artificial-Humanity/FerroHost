@@ -2,6 +2,10 @@
 
 use serde_json::Value;
 
+mod quota;
+
+pub use quota::{QuotaRecord, QuotaWindowEvidence, normalize_codex_plan, quota_records};
+
 /// Counters reported in a Codex usage object. Missing or invalid numbers remain absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UsageCounters {
@@ -45,21 +49,25 @@ pub fn decode_usage(row: &Value) -> UsageEvidence<'_> {
         Some("turn_context") => UsageEvidence::TurnContext {
             model: row.pointer("/payload/model").and_then(Value::as_str),
         },
-        Some("event_msg")
-            if row.pointer("/payload/type").and_then(Value::as_str) == Some("token_count") =>
-        {
+        Some("event_msg") => {
+            let Some(payload) = token_count_payload(row) else {
+                return UsageEvidence::Other;
+            };
             UsageEvidence::TokenCount {
                 ordinal: row.get("ordinal").and_then(Value::as_u64),
-                total: row
-                    .pointer("/payload/info/total_token_usage")
+                total: payload
+                    .pointer("/info/total_token_usage")
                     .and_then(counters),
-                last: row
-                    .pointer("/payload/info/last_token_usage")
-                    .and_then(counters),
+                last: payload.pointer("/info/last_token_usage").and_then(counters),
             }
         }
         _ => UsageEvidence::Other,
     }
+}
+
+fn token_count_payload(row: &Value) -> Option<&Value> {
+    let payload = row.get("payload")?;
+    (payload.get("type").and_then(Value::as_str) == Some("token_count")).then_some(payload)
 }
 
 fn counters(value: &Value) -> Option<UsageCounters> {
