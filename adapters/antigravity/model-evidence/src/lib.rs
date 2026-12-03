@@ -1,8 +1,9 @@
-//! Read-only native Antigravity model evidence and model-ID grammar.
+//! Read-only native Antigravity model and quota evidence and model-ID grammar.
 
 use serde_json::Value;
 
 mod model;
+pub mod quota;
 
 pub use model::{
     DEFAULT_EFFORT, EFFORTS, MEDIUM_ONLY_MODEL, agy_cli_model_id, is_effort,
