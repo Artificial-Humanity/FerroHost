@@ -1,7 +1,9 @@
-//! Shared interactive launch behavior for the native Codex terminal.
+//! Native Codex terminal launch and screen evidence.
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, TerminalLaunch};
+
+pub mod screen;
 
 /// Default Codex executable name.
 pub const CODEX_BINARY: &str = "codex";
