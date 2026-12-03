@@ -136,6 +136,7 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-contracts",
+ "ferrohost-grok-terminal",
  "serde",
  "serde_json",
  "tempfile",
@@ -201,6 +202,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "ferrohost-grok-terminal"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
 ]
 
 [[package]]

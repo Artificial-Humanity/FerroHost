@@ -5,3 +5,4 @@ mod doctor;
 
 pub use catalog::GrokCatalogAdapter;
 pub use doctor::GrokVersionAdapter;
+pub use ferrohost_grok_terminal::{GROK_DIRECTORY_TRUST_PROMPT, GrokTerminalAdapter};
