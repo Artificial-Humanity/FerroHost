@@ -1,4 +1,4 @@
-//! Native Claude terminal launch, startup rules, and model context evidence.
+//! Native Claude terminal launch, startup rules, model context, and transcript path evidence.
 
 use ferrohost_contracts::{
     Adapter, Launch, LaunchSpec, ReadinessEvidence, Screen, StartupPromptRule, TerminalLaunch,
@@ -8,6 +8,7 @@ mod context_evidence;
 mod launch_args;
 mod screen;
 mod session_validation;
+mod workflow_path;
 
 pub use context_evidence::{ClaudeContextEvidence, claude_context_evidence};
 use launch_args::new_terminal_args;
@@ -18,6 +19,7 @@ pub use launch_args::{
 };
 pub use screen::PartialPasteMarker;
 pub use session_validation::{is_valid_session_id, validate_session_id, validate_transcript_path};
+pub use workflow_path::{ClaudeWorkflowPath, claude_workflow_path};
 
 /// Default Claude executable name, including on Windows.
 pub const CLAUDE_BINARY: &str = "claude";
