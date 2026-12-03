@@ -152,6 +152,7 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-claude-mcp-target",
+ "ferrohost-claude-session-maintenance",
  "ferrohost-claude-terminal",
  "ferrohost-contracts",
  "serde_json",
@@ -267,6 +268,15 @@ name = "ferrohost-claude-mcp-target"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-claude-session-maintenance"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-claude-terminal",
+ "ferrohost-contracts",
+ "serde_json",
 ]
 
 [[package]]

@@ -6,6 +6,7 @@ members = [
     "adapters/antigravity/route-evidence",
     "adapters/claude",
     "adapters/claude/mcp-target",
+    "adapters/claude/session-maintenance",
     "adapters/claude/settings-syntax",
     "adapters/claude/terminal",
     "adapters/codex",
