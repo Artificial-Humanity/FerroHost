@@ -261,6 +261,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-codex-config-syntax"
+version = "0.1.0"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "ferrohost-codex-permission-syntax"
 version = "0.1.0"
 dependencies = [

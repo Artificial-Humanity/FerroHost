@@ -6,6 +6,7 @@ members = [
     "adapters/claude/settings-syntax",
     "adapters/claude/terminal",
     "adapters/codex",
+    "adapters/codex/config-syntax",
     "adapters/codex/permission-syntax",
     "adapters/codex/terminal",
     "adapters/grok",
