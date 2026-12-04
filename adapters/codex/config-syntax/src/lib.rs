@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 pub const HOME_ENV: &str = "CODEX_HOME";
 const CONFIG_HOME_DIR: &str = ".codex";
 
+/// Codex's configuration file name within its configuration directory.
+pub const CONFIG_FILE_NAME: &str = "config.toml";
+
 /// Codex's configuration directory under a caller-selected home.
 pub fn default_config_home(home: &Path) -> PathBuf {
     home.join(CONFIG_HOME_DIR)
@@ -41,7 +44,7 @@ pub fn launch_config_home(
 }
 
 pub fn config_path(config_home: &Path) -> PathBuf {
-    config_home.join("config.toml")
+    config_home.join(CONFIG_FILE_NAME)
 }
 
 /// Returns the default Codex configuration path under a caller-selected home.

@@ -18,9 +18,12 @@ pub fn default_permission_mode(settings: &Value) -> Option<&str> {
 pub const PERMISSION_SUPPORT: NativePermissionSupport =
     NativePermissionSupport::new(&[Transport::Pty, Transport::Print], &[AutoApproval::Native]);
 
+/// Claude's project-local settings path relative to the workspace root.
+pub const WORKSPACE_LOCAL_SETTINGS_PATH: &str = ".claude/settings.local.json";
+
 /// Workspace globs for Claude's settings files.
 pub const PROTECTED_SETTINGS_GLOBS: &[&str] =
-    &[".claude/settings.json", ".claude/settings.local.json"];
+    &[".claude/settings.json", WORKSPACE_LOCAL_SETTINGS_PATH];
 
 /// Workspace globs for Claude's tool configuration.
 pub const PROTECTED_TOOL_CONFIG_GLOBS: &[&str] = &[".claude/**", ".mcp.json"];
