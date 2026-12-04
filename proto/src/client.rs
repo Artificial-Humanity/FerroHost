@@ -246,23 +246,21 @@ impl AsyncHostClient {
         crate::supports_message(self.minor, name)
     }
 
+    fn next_request_id(&self) -> Result<crate::RequestId, HostError> {
+        self.correlator
+            .last
+            .checked_add(1)
+            .map(crate::RequestId)
+            .ok_or_else(|| HostError::Protocol("request id exhausted".into()))
+    }
+
     /// Explicit minor-one operation. Refusal never triggers a legacy fallback.
     pub async fn extension_request(
         &mut self,
         request: crate::ExtensionRequest,
     ) -> Result<crate::ExtensionResponse, HostError> {
-        let id = self
-            .correlator
-            .last
-            .checked_add(1)
-            .ok_or_else(|| HostError::Protocol("request id exhausted".into()))?;
-        match self
-            .request(HostRequest::Extended {
-                id: crate::RequestId(id),
-                request,
-            })
-            .await?
-        {
+        let id = self.next_request_id()?;
+        match self.request(HostRequest::Extended { id, request }).await? {
             HostResponse::Extended { response, .. } => Ok(response),
             _ => Err(HostError::Protocol("extension response required".into())),
         }
@@ -388,6 +386,11 @@ impl AsyncHostClient {
             )));
         }
         Ok(response)
+    }
+
+    /// Probe current session ownership support without consulting or filling the capability cache.
+    pub async fn supports_session_owner(&mut self) -> Result<bool, HostError> {
+        Ok(self.probe_extension_features().await? & crate::SESSION_OWNER_FEATURE != 0)
     }
 
     /// False for missing/mismatched ownership or an older host without this capability.
@@ -548,6 +551,17 @@ impl AsyncHostClient {
         }
     }
 
+    /// Request the legacy child inventory. None means an unexpected correlated response.
+    pub async fn list_legacy_children(
+        &mut self,
+    ) -> Result<Option<Vec<crate::HostedChild>>, HostError> {
+        let id = self.next_request_id()?;
+        match self.request(HostRequest::List { id }).await? {
+            HostResponse::Listed { children, .. } => Ok(Some(children)),
+            _ => Ok(None),
+        }
+    }
+
     pub async fn list_sessions(&mut self) -> Result<Vec<crate::SessionSummary>, HostError> {
         match self
             .diagnosed_extension_request(crate::ExtensionRequest::ListSessions)
@@ -682,13 +696,18 @@ impl AsyncHostClient {
         if let Some(features) = self.extension_features {
             return Ok(features);
         }
+        let features = self.probe_extension_features().await?;
+        self.extension_features = Some(features);
+        Ok(features)
+    }
+
+    async fn probe_extension_features(&mut self) -> Result<u64, HostError> {
         let crate::ExtensionResponse::Capabilities { features, .. } = self
             .extension_request(crate::ExtensionRequest::Capabilities)
             .await?
         else {
             return Err(HostError::Protocol("capabilities response required".into()));
         };
-        self.extension_features = Some(features);
         Ok(features)
     }
 
@@ -916,6 +935,10 @@ impl BlockingHostClient {
         self.runtime.block_on(self.inner.pty_retention_status())
     }
 
+    pub fn supports_session_owner(&mut self) -> Result<bool, HostError> {
+        self.runtime.block_on(self.inner.supports_session_owner())
+    }
+
     pub fn check_session_owner(
         &mut self,
         stream: crate::StreamId,
@@ -932,6 +955,10 @@ impl BlockingHostClient {
     ) -> Result<crate::HostedExitEvidenceStatus, HostError> {
         self.runtime
             .block_on(self.inner.hosted_exit_evidence(stream, hosted_id))
+    }
+
+    pub fn list_legacy_children(&mut self) -> Result<Option<Vec<crate::HostedChild>>, HostError> {
+        self.runtime.block_on(self.inner.list_legacy_children())
     }
 
     pub fn list_sessions(&mut self) -> Result<Vec<crate::SessionSummary>, HostError> {
@@ -1407,6 +1434,12 @@ mod tests {
                 epoch: crate::SessionEpoch(1),
             };
             let caller = async {
+                let owner = client.supports_session_owner().await;
+                if minor == 0 {
+                    assert!(owner.is_err());
+                } else {
+                    assert!(owner.unwrap());
+                }
                 assert!(matches!(
                     client.capture_rendered(stream.clone()).await,
                     Err(HostError::Unsupported { .. })
@@ -1417,16 +1450,15 @@ mod tests {
                         .await,
                     Err(HostError::Unsupported { .. })
                 ));
+                if minor == 1 {
+                    assert!(client.supports_session_owner().await.unwrap());
+                }
                 // A following legacy request is a deterministic sentinel. Unknown
                 // requests cannot be silently left unread in the mock socket.
-                let id = if minor == 0 { 1 } else { 2 };
-                assert!(matches!(
-                    client.request(list(id)).await.unwrap(),
-                    HostResponse::Listed { .. }
-                ));
+                assert_eq!(client.list_legacy_children().await.unwrap(), Some(vec![]));
             };
             let daemon = async {
-                for index in 0..if minor == 0 { 1 } else { 2 } {
+                for index in 0..if minor == 0 { 1 } else { 4 } {
                     let frame = auth::read_frame_async(
                         &mut server,
                         Instant::now() + Duration::from_secs(2),
@@ -1435,7 +1467,7 @@ mod tests {
                     .await
                     .unwrap();
                     let request = crate::decode_request_for_minor(minor, &frame).unwrap();
-                    let response = if minor == 1 && index == 0 {
+                    let response = if minor == 1 && index < 3 {
                         let HostRequest::Extended {
                             id,
                             request: crate::ExtensionRequest::Capabilities,
@@ -1443,11 +1475,17 @@ mod tests {
                         else {
                             panic!("unknown request reached old daemon: {request:?}")
                         };
+                        // An ownership probe neither seeds nor reuses the cache
+                        // used by the rendered operations between these probes.
+                        let features = match index {
+                            1 => crate::RELIABLE_FEATURE | crate::PTY_FEATURE,
+                            _ => crate::SESSION_OWNER_FEATURE | crate::RENDERED_PTY_FEATURE,
+                        };
                         HostResponse::Extended {
                             id,
                             response: crate::ExtensionResponse::Capabilities {
                                 host: crate::HostInstance::new([0; 16]),
-                                features: crate::RELIABLE_FEATURE | crate::PTY_FEATURE,
+                                features,
                                 limits: crate::ExtensionLimits::default(),
                             },
                         }
@@ -1455,6 +1493,7 @@ mod tests {
                         let HostRequest::List { id } = request else {
                             panic!("unknown request reached old daemon: {request:?}")
                         };
+                        assert_eq!(id, crate::RequestId(if minor == 0 { 1 } else { 4 }));
                         HostResponse::Listed {
                             id,
                             children: vec![],
