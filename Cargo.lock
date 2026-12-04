@@ -388,6 +388,7 @@ name = "ferrohost-claude-settings-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "ferrohost-tool-permission-syntax",
  "serde_json",
 ]
 
@@ -537,6 +538,7 @@ name = "ferrohost-grok-permission-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "ferrohost-tool-permission-syntax",
  "toml",
 ]
 
@@ -669,6 +671,10 @@ dependencies = [
  "ferrohost-contracts",
  "serde_json",
 ]
+
+[[package]]
+name = "ferrohost-tool-permission-syntax"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"

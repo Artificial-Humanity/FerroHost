@@ -60,6 +60,7 @@ members = [
     "adapters/ollama/terminal",
     "adapters/openai/chat-completions",
     "adapters/support",
+    "adapters/tool-permission-syntax",
     "contracts",
     "host",
     "proto",

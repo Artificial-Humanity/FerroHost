@@ -1,7 +1,13 @@
 //! Pure Claude Code settings, permission rules, and inline `--settings` syntax.
 
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
+use ferrohost_tool_permission_syntax::{Dialect, Effect, Rule, Translation, file_tool_rule};
 use serde_json::{Map, Value, json};
+
+pub use ferrohost_tool_permission_syntax::{
+    BASH_TOOL_RULE, WEB_FETCH_TOOL_RULE, WEB_SEARCH_TOOL_RULE, bash_prefix_rules, bash_rule,
+    mcp_rule, read_rule, web_fetch_domain_rule,
+};
 
 /// The raw default mode written in Claude's settings document.
 pub fn default_permission_mode(settings: &Value) -> Option<&str> {
@@ -18,6 +24,19 @@ pub const PROTECTED_SETTINGS_GLOBS: &[&str] =
 
 /// Workspace globs for Claude's tool configuration.
 pub const PROTECTED_TOOL_CONFIG_GLOBS: &[&str] = &[".claude/**", ".mcp.json"];
+
+const WRITE_TOOLS: [&str; 1] = ["Edit"];
+const RULE_DIALECT: Dialect = Dialect::new(
+    &WRITE_TOOLS,
+    PROTECTED_SETTINGS_GLOBS,
+    PROTECTED_TOOL_CONFIG_GLOBS,
+    "emulation: the vendor has no protected-path rule; Edit rules bind the file-editing tools only",
+);
+
+/// Render a native tool rule using Claude's file tools and protected paths.
+pub fn render_rule(rule: Rule<'_>, effect: Effect) -> Translation {
+    RULE_DIALECT.render(rule, effect)
+}
 
 /// The native permission mode selected by the caller.
 #[derive(Clone, Copy)]
@@ -47,47 +66,9 @@ impl PermissionMode {
     }
 }
 
-/// A rule for the whole Bash tool.
-pub const BASH_TOOL_RULE: &str = "Bash";
-
-/// A rule for the whole WebFetch tool.
-pub const WEB_FETCH_TOOL_RULE: &str = "WebFetch";
-
-/// A rule for the whole WebSearch tool.
-pub const WEB_SEARCH_TOOL_RULE: &str = "WebSearch";
-
-/// Render a file-read rule for a path pattern chosen by the caller.
-pub fn read_rule(path: &str) -> String {
-    format!("Read({path})")
-}
-
 /// Claude matches all file-editing tools with `Edit` and ignores a separate `Write` rule.
 pub fn write_rules(path: &str) -> [String; 1] {
-    [format!("Edit({path})")]
-}
-
-/// Render a Bash rule for a command pattern chosen by the caller.
-pub fn bash_rule(pattern: &str) -> String {
-    format!("{BASH_TOOL_RULE}({pattern})")
-}
-
-/// Render the exact and trailing-arguments forms of a caller-selected argument prefix.
-pub fn bash_prefix_rules(argv: &[String]) -> [String; 2] {
-    let prefix = argv.join(" ");
-    [bash_rule(&prefix), bash_rule(&format!("{prefix} *"))]
-}
-
-/// Render a WebFetch rule for an exact domain.
-pub fn web_fetch_domain_rule(domain: &str) -> String {
-    format!("{WEB_FETCH_TOOL_RULE}(domain:{domain})")
-}
-
-/// Render a rule for an MCP server or for one of its tools.
-pub fn mcp_rule(server: &str, tool: Option<&str>) -> String {
-    match tool {
-        Some(tool) => format!("mcp__{server}__{tool}"),
-        None => format!("mcp__{server}"),
-    }
+    WRITE_TOOLS.map(|tool| file_tool_rule(tool, path))
 }
 
 /// Renders already compiled permission lists as a Claude settings document.
