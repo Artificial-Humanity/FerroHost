@@ -72,17 +72,16 @@ mod tests {
             std::fs::Permissions::from_mode(0o644),
         )
         .unwrap();
-        for path in [
-            // Apple filesystems can reject this name. Still pass its raw bytes in PATH below.
-            #[cfg(not(target_vendor = "apple"))]
-            &non_utf8,
-            &later,
-        ] {
-            std::fs::create_dir(path).unwrap();
-            let binary = path.join("runner");
+        let create_executable = |directory: &Path| {
+            std::fs::create_dir(directory).unwrap();
+            let binary = directory.join("runner");
             std::fs::write(&binary, b"").unwrap();
             std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        };
+        // Apple filesystems can reject this name. Still pass its raw bytes in PATH below.
+        #[cfg(not(target_vendor = "apple"))]
+        create_executable(&non_utf8);
+        create_executable(&later);
         symlink(later.join("runner"), first.join("runner")).unwrap();
 
         let rejected = [
