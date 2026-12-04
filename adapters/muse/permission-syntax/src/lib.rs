@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 use serde_json::Value;
 
+pub mod file_rules;
+
 /// Native transports and automatic reviewer choices supported by the permission compiler.
 pub const PERMISSION_SUPPORT: NativePermissionSupport = NativePermissionSupport::new(
     &[Transport::Pty, Transport::Msp],
