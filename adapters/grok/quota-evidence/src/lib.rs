@@ -166,6 +166,48 @@ mod tests {
     }
 
     #[test]
+    fn billing_quota_parses_timestamps_in_order_before_discarding_rows_or_windows() {
+        let raw = r#"
+{"msg":"billing: fetched credits config","time":null,"timestamp":99,"ctx":{"config":{"creditUsagePercent":"65","currentPeriod":{"end":15},"billingPeriodEnd":"discarded-reset"}}}
+{"msg":"billing: fetched credits config","time":10,"ctx":{"subscriptionTier":"SuperGrok","config":{"creditUsagePercent":20,"currentPeriod":{"end":"unparseable"},"billingPeriodEnd":"201"}}}
+{"msg":"billing: fetched credits config","timestamp":20,"ctx":{"config":{"creditUsagePercent":99,"currentPeriod":{"end":"200"},"billingPeriodEnd":"201"}}}
+"#;
+        let calls = std::cell::RefCell::new(Vec::new());
+        let quota = latest_billing_quota(
+            raw,
+            200,
+            |value| {
+                calls.borrow_mut().push(("observed", value.clone()));
+                value.as_u64()
+            },
+            |value| {
+                calls.borrow_mut().push(("reset", json!(value)));
+                value.parse().ok()
+            },
+        );
+
+        assert_eq!(
+            calls.into_inner(),
+            [
+                ("observed", Value::Null),
+                ("reset", json!("discarded-reset")),
+                ("observed", json!(10)),
+                ("reset", json!("unparseable")),
+                ("observed", json!(20)),
+                ("reset", json!("200")),
+            ]
+        );
+        assert_eq!(
+            quota,
+            Some(BillingQuotaEvidence {
+                tier: Some("SuperGrok".into()),
+                weekly_window: None,
+                observed_at_ms: Some(20),
+            })
+        );
+    }
+
+    #[test]
     fn billing_quota_merges_partial_rows_and_replaces_expired_usage() {
         let ignored = r#"{"msg":"billing: fetched credits config","time":100,"ctx":{"config":{"billingPeriodEnd":"200"}}}"#;
         let usage = r#"{"msg":"billing: fetched credits config","ctx":{"config":{"creditUsagePercent":0,"billingPeriodEnd":"201"}}}"#;
