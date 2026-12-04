@@ -19,6 +19,11 @@ pub use terminal_prompt::{GrokTerminalPromptRoute, terminal_prompt_envelope};
 /// Canonical vendor name for Grok routes.
 pub const VENDOR_ID: &str = "grok";
 
+/// Return the raw tmux session name as a persona candidate for an exact Grok window.
+pub fn tmux_persona_candidate<'a>(session: &'a str, window: &str) -> Option<&'a str> {
+    (window == VENDOR_ID).then_some(session)
+}
+
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "grok-";
 
@@ -267,6 +272,22 @@ pub fn transcript_route_metadata(head: &str, fallback_stem: &str) -> (String, Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmux_persona_candidate_requires_an_exact_window_and_preserves_the_session() {
+        for (session, window, expected) in [
+            ("  Ada-Old  ", "grok", Some("  Ada-Old  ")),
+            ("GroK", "grok", Some("GroK")),
+            ("", "grok", Some("")),
+            ("grok", "grok", Some("grok")),
+            ("Ada", "Grok", None),
+            ("Ada", "grok ", None),
+            ("Ada", "grok-copy", None),
+            ("grok", "Ada", None),
+        ] {
+            assert_eq!(tmux_persona_candidate(session, window), expected);
+        }
+    }
 
     #[test]
     fn transcript_route_metadata_keeps_first_present_aliases_and_lexical_fields() {

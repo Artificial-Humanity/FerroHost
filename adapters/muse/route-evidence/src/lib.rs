@@ -17,6 +17,27 @@ pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
 /// Canonical vendor name for Muse routes.
 pub const VENDOR_ID: &str = "muse";
 
+/// A Muse tmux name and the raw field that may name its persona.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TmuxPersonaCandidate<'a> {
+    Shared(&'a str),
+    PerPersona(&'a str),
+}
+
+/// Read the exact tmux name forms, checking the shared session first.
+pub fn tmux_persona_candidate<'a>(
+    session: &'a str,
+    window: &'a str,
+) -> Option<TmuxPersonaCandidate<'a>> {
+    if session == VENDOR_ID {
+        Some(TmuxPersonaCandidate::Shared(window))
+    } else if window == VENDOR_ID {
+        Some(TmuxPersonaCandidate::PerPersona(session))
+    } else {
+        None
+    }
+}
+
 /// Read the native hook event field, preserving presence for non-string values.
 pub fn hook_event_field(payload: &Value) -> Option<&Value> {
     payload.get("event")
@@ -115,6 +136,26 @@ pub fn transcript_route_metadata(head: &str, fallback_stem: &str) -> (String, Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmux_persona_candidate_uses_exact_names_and_prefers_the_shared_session() {
+        use TmuxPersonaCandidate::{PerPersona, Shared};
+
+        for (session, window, expected) in [
+            ("muse", "  Ada-Old  ", Some(Shared("  Ada-Old  "))),
+            ("  Ada-Old  ", "muse", Some(PerPersona("  Ada-Old  "))),
+            ("muse", "muse", Some(Shared("muse"))),
+            ("muse", "", Some(Shared(""))),
+            ("Muse", "muse", Some(PerPersona("Muse"))),
+            ("muse", "MUSE", Some(Shared("MUSE"))),
+            ("MUSE", "Ada", None),
+            ("Ada", "Muse", None),
+            ("muse ", "Ada", None),
+            ("Ada", "muse-copy", None),
+        ] {
+            assert_eq!(tmux_persona_candidate(session, window), expected);
+        }
+    }
 
     #[test]
     fn transcript_route_metadata_keeps_first_present_aliases_and_lexical_fields() {
