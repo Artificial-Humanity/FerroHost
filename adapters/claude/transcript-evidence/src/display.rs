@@ -65,6 +65,85 @@ pub fn starts_with_system_notice_opener(text: &str) -> bool {
         .any(|opener| text.starts_with(opener))
 }
 
+const PEER_MESSAGE_OPEN: &str = "Another Claude session sent a message:";
+const PEER_MESSAGE_FOOTER: &str = "\n\nThis came from another Claude session";
+
+/// Whether the peer-session wrapper begins at the start of the supplied text.
+pub fn starts_peer_message(text: &str) -> bool {
+    text.starts_with(PEER_MESSAGE_OPEN)
+}
+
+/// The body inside a peer-session wrapper. The last footer occurrence ends the body.
+pub fn peer_message_body(text: &str) -> Option<&str> {
+    let body = text.strip_prefix(PEER_MESSAGE_OPEN)?.trim();
+    Some(match body.rfind(PEER_MESSAGE_FOOTER) {
+        Some(footer) => body[..footer].trim(),
+        None => body,
+    })
+}
+
+/// Spellings of the `<agent-message ...>` open tag: plain, and backslash-escaped.
+const AGENT_MESSAGE_OPEN_TAGS: [&str; 2] = ["<agent-message", "<\\agent-message"];
+/// Spellings of the `</agent-message>` close tag: plain, and the two backslash-escaped forms.
+const AGENT_MESSAGE_CLOSE_TAGS: [&str; 3] = [
+    "</agent-message>",
+    "<\\/agent-message>",
+    "</\\agent-message>",
+];
+/// Opening bracket of a subagent hand-back report.
+const SUBAGENT_REPORT_OPEN: &str = "[Subagent ";
+/// Last line of the boilerplate header in front of a subagent hand-back report.
+const SUBAGENT_REPORT_HEADER_END: &str = "The report follows:";
+/// The boilerplate header is short; a later occurrence of its last line is report text.
+const SUBAGENT_REPORT_HEADER_MAX_BYTES: usize = 1024;
+
+/// The text after an `<agent-message ...>` open tag (either spelling), when `text` starts
+/// with one. The tag name must end at whitespace or `>`, so `<agent-messages>` is no tag.
+fn strip_agent_message_open_tag(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    AGENT_MESSAGE_OPEN_TAGS.iter().find_map(|tag| {
+        let rest = text.strip_prefix(tag)?;
+        if !rest.starts_with(|c: char| c.is_whitespace() || c == '>') {
+            return None;
+        }
+        Some(&rest[rest.find('>')? + 1..])
+    })
+}
+
+/// Whether `text` opens a subagent hand-back. The marker must be at the START of the
+/// text (after the optional `Another Claude session sent a message:` wrapper, which the
+/// caller strips first): an `<agent-message` open tag or a `[Subagent ` bracket. A
+/// marker anywhere later is ordinary prose, such as an operator quoting a hand-back, and
+/// never reclassifies the turn.
+pub fn starts_subagent_handback(text: &str) -> bool {
+    let text = text.trim_start();
+    strip_agent_message_open_tag(text).is_some() || text.starts_with(SUBAGENT_REPORT_OPEN)
+}
+
+/// The report body of a subagent hand-back: the `<agent-message ...>` open tag, the
+/// `</agent-message>` close tag and the `[Subagent hand-back] ... The report follows:`
+/// header are removed. A header without its `The report follows:` line is kept.
+/// Call after recognizing the hand-back with [`starts_subagent_handback`].
+pub fn subagent_handback_body(text: &str) -> &str {
+    let mut body = text.trim();
+    if let Some(after_tag) = strip_agent_message_open_tag(body) {
+        body = after_tag.trim();
+    }
+    for tag in AGENT_MESSAGE_CLOSE_TAGS {
+        if let Some(before_tag) = body.strip_suffix(tag) {
+            body = before_tag.trim_end();
+            break;
+        }
+    }
+    if body.starts_with(SUBAGENT_REPORT_OPEN)
+        && let Some(at) = body.find(SUBAGENT_REPORT_HEADER_END)
+        && at < SUBAGENT_REPORT_HEADER_MAX_BYTES
+    {
+        body = body[at + SUBAGENT_REPORT_HEADER_END.len()..].trim();
+    }
+    body
+}
+
 /// How a tag's text is found in a string.
 enum TagText<'a> {
     Absent,
