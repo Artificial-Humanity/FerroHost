@@ -5,6 +5,9 @@
 //! used for the proof is taken before `pre_proof`, so a rotation in that hook
 //! is a different token on the daemon.
 
+mod preflight;
+pub use preflight::resolve_terminal_executable;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
