@@ -14,7 +14,9 @@ pub use filesystem::{
     read_session_summary, route_candidates, route_directory_id, session_directories,
     session_is_headless, session_summary_path, summary_is_headless,
 };
-pub use terminal_prompt::{GrokTerminalPromptRoute, terminal_prompt_envelope};
+pub use terminal_prompt::{
+    GrokTerminalPromptRoute, ordered_terminal_targets, terminal_prompt_envelope,
+};
 
 /// Canonical vendor name for Grok routes.
 pub const VENDOR_ID: &str = "grok";

@@ -12,7 +12,9 @@ pub use filesystem::{
     SessionTranscript, filesystem_lookup_id, find_transcript_by_session_id,
     resolve_session_directory, route_session_roots, transcript_lookup_id, transcripts,
 };
-pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
+pub use terminal_prompt::{
+    MuseTerminalPromptRoute, ordered_terminal_targets, terminal_prompt_envelope,
+};
 
 /// Canonical vendor name for Muse routes.
 pub const VENDOR_ID: &str = "muse";
