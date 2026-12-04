@@ -1,6 +1,12 @@
 //! Codex configuration paths, model defaults, approval policy, and project trust.
 //! Callers choose the inputs, resolve the project and read the configuration.
 
+mod overrides;
+
+pub use overrides::{
+    ConfigOverrideError, config_override_args, config_override_keys, parse_config_overrides,
+};
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
