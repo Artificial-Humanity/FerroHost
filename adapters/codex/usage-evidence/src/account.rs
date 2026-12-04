@@ -214,12 +214,14 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let mut builder = fs::DirBuilder::new();
+            let builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let builder = {
                 use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
                 builder.mode(0o700);
-            }
+                builder
+            };
             loop {
                 let serial = NEXT.fetch_add(1, Ordering::Relaxed);
                 let path = std::env::temp_dir().join(format!(
@@ -261,7 +263,7 @@ mod tests {
     fn codex_auth_reads_only_normalized_plan_evidence_from_the_id_token_payload() {
         use base64::Engine as _;
         use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
-        use serde_json::json;
+        use serde_json::{Value, json};
 
         let home = TempDir::new();
         let codex = home.path().join(".codex");
