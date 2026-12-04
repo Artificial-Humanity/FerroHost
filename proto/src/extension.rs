@@ -25,6 +25,8 @@ pub const PTY_RETENTION_FEATURE: u64 = 32;
 pub const HOSTED_EXIT_EVIDENCE_FEATURE: u64 = 64;
 /// Opt-in rendered capture with a cursor-row dim suffix from the same projection.
 pub const RENDERED_CURSOR_STYLE_FEATURE: u64 = 128;
+/// Opt-in, read-only check for a running, writable, owned stream.
+pub const WRITABLE_SESSION_OWNER_FEATURE: u64 = 256;
 pub const MAX_HOSTED_EXIT_TAIL_BYTES: usize = 4 * 1024;
 pub const MAX_HOSTED_EXIT_TAIL_LINES: usize = 40;
 // The tail may double under JSON escaping. The validated StreamId, integers
@@ -465,6 +467,11 @@ pub enum ExtensionRequest {
         #[serde(deserialize_with = "bounded_hosted_owner")]
         hosted_id: String,
     },
+    CheckWritableSessionOwner {
+        stream: StreamId,
+        #[serde(deserialize_with = "bounded_hosted_owner")]
+        hosted_id: String,
+    },
     HostedExitEvidence {
         stream: StreamId,
         #[serde(deserialize_with = "bounded_hosted_owner")]
@@ -538,6 +545,7 @@ impl ExtensionRequest {
     pub fn validate(&self) -> Result<(), HostError> {
         match self {
             Self::CheckSessionOwner { hosted_id, .. }
+            | Self::CheckWritableSessionOwner { hosted_id, .. }
             | Self::HostedExitEvidence { hosted_id, .. }
                 if hosted_id.len() > MAX_HOSTED_OWNER_BYTES =>
             {
@@ -1251,10 +1259,13 @@ mod tests {
     #[test]
     fn owner_query_bounds_id_before_retaining_it() {
         let stream = serde_json::json!({"host": "01010101010101010101010101010101", "session": "Ada.claude", "epoch": 1});
-        for len in [128, 129] {
-            let request = serde_json::json!({"op": "check_session_owner", "stream": stream, "hosted_id": "x".repeat(len)});
-            let result = serde_json::from_value::<ExtensionRequest>(request);
-            assert_eq!(result.is_ok(), len == 128, "{result:?}");
+        for op in ["check_session_owner", "check_writable_session_owner"] {
+            for len in [128, 129] {
+                let request =
+                    serde_json::json!({"op": op, "stream": stream, "hosted_id": "x".repeat(len)});
+                let result = serde_json::from_value::<ExtensionRequest>(request);
+                assert_eq!(result.is_ok(), len == 128, "{result:?}");
+            }
         }
     }
 

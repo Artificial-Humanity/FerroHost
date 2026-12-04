@@ -546,12 +546,14 @@ pub(super) async fn extended(
                 | fl_host_proto::RENDERED_CURSOR_STYLE_FEATURE
                 | fl_host_proto::HOST_STATUS_FEATURE
                 | fl_host_proto::SESSION_OWNER_FEATURE
+                | fl_host_proto::WRITABLE_SESSION_OWNER_FEATURE
                 | fl_host_proto::PTY_RETENTION_FEATURE
                 | fl_host_proto::HOSTED_EXIT_EVIDENCE_FEATURE,
             #[cfg(not(unix))]
             features: fl_host_proto::RELIABLE_FEATURE
                 | fl_host_proto::HOST_STATUS_FEATURE
                 | fl_host_proto::SESSION_OWNER_FEATURE
+                | fl_host_proto::WRITABLE_SESSION_OWNER_FEATURE
                 | fl_host_proto::PTY_RETENTION_FEATURE,
             limits: fl_host_proto::ExtensionLimits::default(),
         }),
@@ -572,16 +574,23 @@ pub(super) async fn extended(
                 status: host.hosted_exit_evidence(&stream, &hosted_id),
             })
         }
-        XReq::CheckSessionOwner { stream, hosted_id } => {
+        ref owner_request @ (XReq::CheckSessionOwner {
+            ref stream,
+            ref hosted_id,
+        }
+        | XReq::CheckWritableSessionOwner {
+            ref stream,
+            ref hosted_id,
+        }) => {
+            let require_writable = matches!(owner_request, XReq::CheckWritableSessionOwner { .. });
             let sessions = host.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let matches = stream.host == *host.authority.instance()
-                && sessions
-                    .get(stream.session.as_str())
-                    .is_some_and(|session| {
-                        session.epoch == stream.epoch.0
-                            && matches!(session.state(), fl_host_proto::ChildState::Running(_))
-                            && session.owned_by(&hosted_id)
-                    });
+                && sessions.get(stream.session.as_str()).is_some_and(|session| {
+                    session.epoch == stream.epoch.0
+                        && session.owned_by(hosted_id)
+                        && matches!(session.state(), fl_host_proto::ChildState::Running(child)
+                            if !require_writable || child.input == fl_host_proto::InputState::Writable)
+                });
             Ok(XResp::SessionOwner { matches })
         }
         XReq::ListSessions => {
@@ -1322,9 +1331,9 @@ fn admit_extension(
                     .sum::<usize>()
                 + 64
         }
-        XReq::CheckSessionOwner { hosted_id, .. } | XReq::HostedExitEvidence { hosted_id, .. } => {
-            hosted_id.capacity() + 64
-        }
+        XReq::CheckSessionOwner { hosted_id, .. }
+        | XReq::CheckWritableSessionOwner { hosted_id, .. }
+        | XReq::HostedExitEvidence { hosted_id, .. } => hosted_id.capacity() + 64,
         XReq::SendLine { line, .. } => line.capacity() + 64,
         XReq::Write { bytes, .. } => bytes.as_slice().len() + 64,
         _ => 64,
@@ -1420,6 +1429,100 @@ mod list_response_tests {
             );
         }
         (dir, host)
+    }
+
+    #[test]
+    fn writable_owner_checks_exact_running_stream_without_retention_gate() {
+        use fl_host_proto::{HostInstance, InputState, SessionEpoch, StreamId};
+
+        let (_dir, host) = fixture();
+        let session = Arc::new(
+            Session::new(SessionParts {
+                session: SessionId::new("ada.claude").unwrap(),
+                epoch: 4,
+                vendor_pid: 1,
+                vendor_start: 0,
+                supervisor_pid: 0,
+                supervisor_start: 0,
+                pgid: 0,
+                control_inode: 0,
+                control: None,
+                stdin: None,
+            })
+            .with_hosted_owner(Some("claude:ada")),
+        );
+        let stream = StreamId {
+            host: host.inner.authority.instance().clone(),
+            session: session.session.clone(),
+            epoch: SessionEpoch(session.epoch),
+        };
+        host.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(stream.session.as_str().to_owned(), Arc::clone(&session));
+        let writable = |stream, hosted_id: &str| XReq::CheckWritableSessionOwner {
+            stream,
+            hosted_id: hosted_id.into(),
+        };
+        let check = |request| {
+            let gate = host.inner.spawn_gate.lock().unwrap();
+            let (replies, reply) = std::sync::mpsc::channel();
+            let inner = Arc::clone(&host.inner);
+            host.inner.handle.spawn(async move {
+                let answer = extended(&inner, ConnId(1), request, &mut None).await;
+                let _ = replies.send(answer);
+            });
+            let answer = reply.recv_timeout(Duration::from_secs(5));
+            drop(gate);
+            answer.expect("owner query must bypass retention").unwrap()
+        };
+        let matches = |request| matches!(check(request), XResp::SessionOwner { matches: true });
+        assert!(matches(writable(stream.clone(), "claude:ada")));
+        assert!(!matches(writable(stream.clone(), "claude:other")));
+        assert!(!matches(writable(
+            StreamId {
+                epoch: SessionEpoch(3),
+                ..stream.clone()
+            },
+            "claude:ada",
+        )));
+        let mut other = HostInstance::new([0; 16]);
+        if stream.host == other {
+            other = HostInstance::new([1; 16]);
+        }
+        assert!(!matches(writable(
+            StreamId {
+                host: other,
+                ..stream.clone()
+            },
+            "claude:ada",
+        )));
+        assert!(!matches(writable(
+            StreamId {
+                session: SessionId::new("other.claude").unwrap(),
+                ..stream.clone()
+            },
+            "claude:ada",
+        )));
+
+        session.set_input(InputState::Fenced);
+        assert!(!matches(writable(stream.clone(), "claude:ada")));
+        // An older client still observes running ownership after input is fenced.
+        let legacy_wire = serde_json::json!({
+            "op": "check_session_owner", "stream": stream, "hosted_id": "claude:ada"
+        });
+        let legacy = check(serde_json::from_value(legacy_wire).unwrap());
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            serde_json::json!({"op": "session_owner", "matches": true})
+        );
+
+        host.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .remove(stream.session.as_str());
     }
 
     // Catches retention handlers blocking all four production runtime workers.

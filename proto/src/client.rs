@@ -425,6 +425,34 @@ impl AsyncHostClient {
         }
     }
 
+    /// Check one current stream without maintenance, a controller claim or an input operation.
+    pub async fn check_writable_session_owner(
+        &mut self,
+        stream: crate::StreamId,
+        hosted_id: &str,
+    ) -> Result<bool, HostError> {
+        if hosted_id.is_empty() || hosted_id.len() > crate::MAX_HOSTED_OWNER_BYTES {
+            return Ok(false);
+        }
+        if self.extension_features().await? & crate::WRITABLE_SESSION_OWNER_FEATURE == 0 {
+            return Err(HostError::Unsupported {
+                subject: "writable session ownership",
+            });
+        }
+        match self
+            .extension_request(crate::ExtensionRequest::CheckWritableSessionOwner {
+                stream,
+                hosted_id: hosted_id.to_owned(),
+            })
+            .await?
+        {
+            crate::ExtensionResponse::SessionOwner { matches } => Ok(matches),
+            _ => Err(HostError::Protocol(
+                "session owner response required".into(),
+            )),
+        }
+    }
+
     /// Look up private evidence from the exact hosted launch. Older hosts and
     /// a different current Host instance report unavailable without a lookup.
     pub async fn hosted_exit_evidence(
@@ -1706,7 +1734,13 @@ mod tests {
                 ));
                 assert!(matches!(
                     client
-                        .resize_session(stream, crate::ControllerLease(1), 80, 24)
+                        .resize_session(stream.clone(), crate::ControllerLease(1), 80, 24)
+                        .await,
+                    Err(HostError::Unsupported { .. })
+                ));
+                assert!(matches!(
+                    client
+                        .check_writable_session_owner(stream, "claude:old",)
                         .await,
                     Err(HostError::Unsupported { .. })
                 ));
@@ -1738,7 +1772,11 @@ mod tests {
                         // An ownership probe neither seeds nor reuses the cache
                         // used by the rendered operations between these probes.
                         let features = match index {
-                            1 => crate::RELIABLE_FEATURE | crate::PTY_FEATURE,
+                            1 => {
+                                crate::RELIABLE_FEATURE
+                                    | crate::PTY_FEATURE
+                                    | crate::SESSION_OWNER_FEATURE
+                            }
                             _ => crate::SESSION_OWNER_FEATURE | crate::RENDERED_PTY_FEATURE,
                         };
                         HostResponse::Extended {

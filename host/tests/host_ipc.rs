@@ -3921,6 +3921,7 @@ fn host_build_identity_is_opt_in() {
     let expected = fl_host_proto::RELIABLE_FEATURE
         | fl_host_proto::HOST_STATUS_FEATURE
         | fl_host_proto::SESSION_OWNER_FEATURE
+        | fl_host_proto::WRITABLE_SESSION_OWNER_FEATURE
         | fl_host_proto::PTY_RETENTION_FEATURE;
     #[cfg(unix)]
     let expected = expected
