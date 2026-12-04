@@ -253,6 +253,40 @@ pub fn decode_usage(row: &Value) -> UsageEvidence<'_> {
     }
 }
 
+/// Check for an unescaped row marker anywhere in the raw line before parsing JSON.
+pub fn has_rate_limit_row_marker(line: &str) -> bool {
+    line.contains("ERROR_MESSAGE") || line.contains("PLANNER_RESPONSE")
+}
+
+/// The effect of an Antigravity transcript row on current rate-limit evidence.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RateLimitObservation<'a> {
+    Unchanged,
+    Cleared,
+    Reported {
+        reason: &'a str,
+        timestamp: Option<&'a Value>,
+    },
+}
+
+/// Decode rate-limit evidence using the caller's reason classifier.
+pub fn decode_rate_limit<'a>(
+    row: &'a Value,
+    is_rate_text: impl Fn(&str) -> bool,
+) -> RateLimitObservation<'a> {
+    match row.get("type").and_then(Value::as_str) {
+        Some("PLANNER_RESPONSE") => RateLimitObservation::Cleared,
+        Some("ERROR_MESSAGE") => match row.get("error").and_then(Value::as_str) {
+            Some(reason) if is_rate_text(reason) => RateLimitObservation::Reported {
+                reason,
+                timestamp: row.get("created_at"),
+            },
+            _ => RateLimitObservation::Unchanged,
+        },
+        _ => RateLimitObservation::Unchanged,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepObservation {
     pub index: u64,
@@ -335,6 +369,54 @@ fn context_token_count(value: Option<&Value>) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rate_limit_marker_checks_the_raw_line() {
+        assert!(has_rate_limit_row_marker(r#"{"type":"ERROR_MESSAGE"}"#));
+        assert!(has_rate_limit_row_marker(r#"{"type":"PLANNER_RESPONSE"}"#));
+        assert!(!has_rate_limit_row_marker(
+            r#"{"type":"\u0045RROR_MESSAGE"}"#
+        ));
+        assert!(!has_rate_limit_row_marker(
+            r#"{"type":"\u0050LANNER_RESPONSE"}"#
+        ));
+        assert!(has_rate_limit_row_marker(
+            r#"{"type":"\u0045RROR_MESSAGE","content":"PLANNER_RESPONSE"}"#
+        ));
+    }
+
+    #[test]
+    fn rate_limit_observation_keeps_raw_evidence_and_only_clears_on_planner_response() {
+        let row = json!({
+            "type":"ERROR_MESSAGE",
+            "error":" 429 rate limit\n",
+            "created_at":{"unexpected":true},
+        });
+        let is_rate_text = |reason: &str| reason.contains("429");
+        assert_eq!(
+            decode_rate_limit(&row, is_rate_text),
+            RateLimitObservation::Reported {
+                reason: " 429 rate limit\n",
+                timestamp: row.get("created_at"),
+            },
+        );
+        assert_eq!(
+            decode_rate_limit(&json!({"type":"PLANNER_RESPONSE","error":[]}), is_rate_text),
+            RateLimitObservation::Cleared,
+        );
+        for row in [
+            json!({"type":"ERROR_MESSAGE","error":["429"]}),
+            json!({"type":"ERROR_MESSAGE","error":"disk full"}),
+            json!({"type":"error_message","error":"429"}),
+            json!({"type":["ERROR_MESSAGE"],"error":"429"}),
+            json!(["ERROR_MESSAGE", "429"]),
+        ] {
+            assert_eq!(
+                decode_rate_limit(&row, is_rate_text),
+                RateLimitObservation::Unchanged,
+            );
+        }
+    }
 
     #[test]
     fn wrapper_classification_uses_the_original_envelope() {
