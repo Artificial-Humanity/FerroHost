@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::{brain_root_from_cli, cli_root};
+
 /// A brain entry's raw conversation ID and lexical compact transcript path.
 pub struct PassiveBrainCandidate {
     pub conversation_id: String,
@@ -18,15 +20,11 @@ pub fn passive_brain_candidates(
     home: &Path,
 ) -> io::Result<impl Iterator<Item = io::Result<PassiveBrainCandidate>>> {
     Ok(
-        fs::read_dir(passive_brain_root(home))?.filter_map(|entry| match entry {
+        fs::read_dir(brain_root_from_cli(&cli_root(home)))?.filter_map(|entry| match entry {
             Ok(entry) => candidate_for_path(&entry.path()).map(Ok),
             Err(error) => Some(Err(error)),
         }),
     )
-}
-
-fn passive_brain_root(home: &Path) -> PathBuf {
-    home.join(".gemini").join("antigravity-cli").join("brain")
 }
 
 fn candidate_for_path(conversation_path: &Path) -> Option<PassiveBrainCandidate> {
@@ -44,8 +42,11 @@ mod tests {
     fn passive_paths_keep_native_brain_joins_and_the_literal_transcript_suffix() {
         let sep = std::path::MAIN_SEPARATOR;
         let home = Path::new("raw/../home");
-        let brain = passive_brain_root(home);
-        let expected_brain = format!("raw/../home{sep}.gemini{sep}antigravity-cli{sep}brain");
+        let cli_dir = cli_root(home);
+        let expected_cli = format!("raw/../home{sep}.gemini{sep}antigravity-cli");
+        assert_eq!(cli_dir.as_os_str(), expected_cli.as_str());
+        let brain = brain_root_from_cli(&cli_dir);
+        let expected_brain = format!("{expected_cli}{sep}brain");
         assert_eq!(brain.as_os_str(), expected_brain.as_str());
 
         let candidate = candidate_for_path(&brain.join(" raw.id ")).unwrap();

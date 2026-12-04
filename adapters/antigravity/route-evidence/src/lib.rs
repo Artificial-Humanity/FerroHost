@@ -195,6 +195,16 @@ pub fn host_fallback_persona_hint(conversation_id: &str) -> Option<&str> {
     conversation_id.strip_prefix(LEGACY_NAME)?.strip_prefix('-')
 }
 
+/// Return the native Antigravity CLI directory under the given home.
+pub fn cli_root(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli")
+}
+
+/// Return the brain directory under the CLI directory using a native separator.
+pub fn brain_root_from_cli(cli_dir: &Path) -> PathBuf {
+    cli_dir.join("brain")
+}
+
 /// Return the default brain directory with its legacy lexical spelling.
 pub fn brain_root(home: &Path) -> PathBuf {
     home.join(".gemini/antigravity-cli/brain")
@@ -233,9 +243,7 @@ pub fn validate_conversation_id(conversation_id: &str) -> Result<(), String> {
 /// Build the compact transcript path from the raw conversation ID.
 pub fn compact_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
     // Keep the component-wise joins so the reported path uses native separators.
-    home.join(".gemini")
-        .join("antigravity-cli")
-        .join("brain")
+    brain_root_from_cli(&cli_root(home))
         .join(conversation_id)
         .join(".system_generated")
         .join("logs")
