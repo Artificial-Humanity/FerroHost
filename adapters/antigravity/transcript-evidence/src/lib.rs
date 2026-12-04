@@ -1,4 +1,4 @@
-//! Native Antigravity transcript text, hydration, step-index, and usage evidence.
+//! Native Antigravity transcript roles, text, hydration, step-index, and usage evidence.
 
 use std::{fs, path::Path};
 
@@ -7,6 +7,27 @@ use serde_json::Value;
 mod hydration;
 
 pub use hydration::{has_truncation_marker, hydrate_truncated_turns};
+
+/// Map an exact native transcript `type` tag to its display role.
+pub fn display_role_for_type(record_type: &str) -> Option<&'static str> {
+    match record_type {
+        "USER_INPUT" => Some("user"),
+        "PLANNER_RESPONSE" => Some("assistant"),
+        "GENERIC" | "TOOL_RESULT" => Some("tool"),
+        "SYSTEM" | "SYSTEM_MESSAGE" => Some("system"),
+        _ => None,
+    }
+}
+
+/// Map a native role or source alias after the caller trims and ASCII-lowercases it.
+pub fn display_role_alias(normalized: &str) -> Option<&'static str> {
+    match normalized {
+        "user_explicit" => Some("user"),
+        "planner_response" => Some("assistant"),
+        "system_message" => Some("system"),
+        _ => None,
+    }
+}
 
 /// What the native wrappers indicate about the unwrapped text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
