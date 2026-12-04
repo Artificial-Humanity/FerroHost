@@ -185,6 +185,11 @@ pub fn session_name_source(record: &Value) -> Option<&str> {
     record.get("nameSource")?.as_str()
 }
 
+/// True only for Claude's case-sensitive derived-name marker.
+pub fn session_name_is_derived(record: &Value) -> bool {
+    session_name_source(record) == Some("derived")
+}
+
 /// The raw reported tmux target.
 pub fn session_tmux(record: &Value) -> Option<&str> {
     record.get("tmux")?.as_str()
@@ -213,6 +218,11 @@ pub fn session_activity(record: &Value) -> Option<SessionActivity> {
         status if status.eq_ignore_ascii_case("busy") => Some(SessionActivity::Busy),
         _ => Some(SessionActivity::Other),
     }
+}
+
+/// The untrimmed session component before the first colon, or the full unsplit target.
+pub fn reported_tmux_session(record: &Value) -> Option<&str> {
+    session_tmux(record)?.split(':').next()
 }
 
 /// Take the final dot-separated component of the trimmed reported tmux target.
@@ -367,6 +377,43 @@ mod tests {
         assert_eq!(session_activity(&record), Some(SessionActivity::Shell));
         assert_eq!(session_id(&serde_json::json!({"sessionId": 42})), None);
         assert_eq!(messaging_socket_path(&Value::Null), None);
+    }
+
+    #[test]
+    fn derived_names_require_the_exact_native_marker() {
+        for (source, expected) in [
+            (serde_json::json!("derived"), true),
+            (serde_json::json!("Derived"), false),
+            (serde_json::json!(" derived"), false),
+            (serde_json::json!("derived "), false),
+            (serde_json::json!(""), false),
+            (serde_json::json!(false), false),
+            (Value::Null, false),
+        ] {
+            assert_eq!(
+                session_name_is_derived(&serde_json::json!({"nameSource": source})),
+                expected
+            );
+        }
+        assert!(!session_name_is_derived(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn reported_tmux_session_preserves_the_raw_first_component() {
+        for (target, expected) in [
+            ("  Main :@1.%2 ", "  Main "),
+            ("Session:window:detail", "Session"),
+            ("no-window", "no-window"),
+            (":window", ""),
+            ("", ""),
+        ] {
+            assert_eq!(
+                reported_tmux_session(&serde_json::json!({"tmux": target})),
+                Some(expected)
+            );
+        }
+        assert_eq!(reported_tmux_session(&serde_json::json!({"tmux": 7})), None);
+        assert_eq!(reported_tmux_session(&serde_json::json!({})), None);
     }
 
     #[test]

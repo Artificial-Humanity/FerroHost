@@ -2,6 +2,9 @@
 
 use crate::{ENABLE_SEARCH_ARG, SandboxMode};
 
+/// Native receipt for commands granted open network access.
+pub const ENABLED_NETWORK_RECEIPT: &str = "network_access=true";
+
 /// The effect and scope of a rule already normalized by the caller.
 #[derive(Clone, Copy)]
 pub enum WebRuleIntent {
@@ -146,7 +149,7 @@ pub fn translate_web_rule(
             report(
                 OpenNetworkAndEnableSearch,
                 false,
-                (&["network_access=true"], Exact, transport_note),
+                (&[ENABLED_NETWORK_RECEIPT], Exact, transport_note),
                 (&[], Exact, "all hosts allowed; no host rules"),
                 (&[ENABLE_SEARCH_ARG], Exact, "search tool enabled"),
             )
