@@ -10,6 +10,28 @@ pub fn is_accepted_user_intent(row: &Value) -> bool {
     row.get("payload_type").and_then(Value::as_str) == Some(ACCEPTED_USER_INTENT_TYPE)
 }
 
+/// Project user-side model messages in source order using the caller's identity text rules.
+/// The envelope can carry identity evidence with any event kind. Callers can narrow the
+/// eligible events before projecting the messages.
+pub fn identity_model_messages_text(
+    row: &Value,
+    mut project_content: impl FnMut(&Value) -> Option<String>,
+) -> Option<String> {
+    let parts: Vec<String> = row
+        .pointer("/payload/model_messages")?
+        .as_array()?
+        .iter()
+        .filter(|message| {
+            message
+                .get("role")
+                .and_then(Value::as_str)
+                .is_none_or(|role| role.eq_ignore_ascii_case("user"))
+        })
+        .filter_map(|message| message.get("content").and_then(&mut project_content))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// Extract the nonempty text forms from a Muse accepted user intent JSONL row.
 /// This is the delivery evidence view, with exact user roles and text block tags.
 pub fn accepted_user_intent_texts(line: &str) -> Vec<String> {
@@ -312,6 +334,29 @@ pub fn decode_completed_usage(row: &Value) -> CompletedUsage<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn identity_model_messages_project_only_user_side_content_in_order() {
+        let row = json!({"payload_type": "another.event", "payload": {"model_messages": [
+            {"role": "assistant", "content": "excluded"},
+            {"role": "USER", "content": "first"},
+            {"content": null},
+            {"role": 7, "content": ""},
+            {"role": "user"},
+            {"role": "user", "content": "last"}
+        ]}});
+        let mut projected = Vec::new();
+        let text = identity_model_messages_text(&row, |content| {
+            projected.push(content.clone());
+            content.as_str().map(str::to_owned)
+        });
+        assert_eq!(
+            projected,
+            [json!("first"), Value::Null, json!(""), json!("last")]
+        );
+        assert_eq!(text.as_deref(), Some("first\n\nlast"));
+        assert_eq!(identity_model_messages_text(&row, |_| None), None);
+    }
 
     #[test]
     fn display_intent_keeps_content_from_all_roles_in_order() {
