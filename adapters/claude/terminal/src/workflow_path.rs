@@ -5,6 +5,16 @@ pub enum ClaudeWorkflowPath {
     Subagent { canonical: String, workflow: bool },
     Journal,
 }
+
+/// Match the raw hyphenated UUID spelling used by Claude transcripts.
+pub fn is_valid_transcript_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
 pub fn claude_workflow_path(path: &str) -> Option<ClaudeWorkflowPath> {
     let parts: Vec<_> = path
         .split(['/', '\\'])
@@ -18,15 +28,7 @@ pub fn claude_workflow_path(path: &str) -> Option<ClaudeWorkflowPath> {
         return None;
     }
     let uuid = tail[1];
-    if uuid.len() != 36
-        || uuid.bytes().enumerate().any(|(i, b)| {
-            if [8, 13, 18, 23].contains(&i) {
-                b != b'-'
-            } else {
-                !b.is_ascii_hexdigit()
-            }
-        })
-    {
+    if !is_valid_transcript_uuid(uuid) {
         return None;
     }
     let (file, workflow) = match &tail[3..] {
@@ -45,4 +47,33 @@ pub fn claude_workflow_path(path: &str) -> Option<ClaudeWorkflowPath> {
         canonical,
         workflow,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_paths_use_the_same_raw_uuid_spelling_as_transcript_targets() {
+        const RAW_UUID: &str = "ABCDEF12-3456-789A-bcde-F01234567890";
+        let path =
+            format!("/home/user/.claude/projects/project/{RAW_UUID}/subagents/agent-x.jsonl");
+        assert!(is_valid_transcript_uuid(RAW_UUID));
+        assert!(matches!(
+            claude_workflow_path(&path),
+            Some(ClaudeWorkflowPath::Subagent { canonical, workflow: false })
+                if canonical.contains(RAW_UUID)
+        ));
+        for id in [
+            " abcdef12-3456-789a-bcde-f01234567890",
+            "abcdef12-3456-789a-bcde-f01234567890 ",
+            "abcdef1-23456-789a-bcde-f01234567890",
+            "abcdef12-3456-789a-bcde-f0123456789g",
+            "ébcdef1-3456-789a-bcde-f01234567890",
+        ] {
+            let path = format!("/home/user/.claude/projects/project/{id}/subagents/agent-x.jsonl");
+            assert!(!is_valid_transcript_uuid(id), "{id:?}");
+            assert_eq!(claude_workflow_path(&path), None);
+        }
+    }
 }

@@ -17,6 +17,27 @@ pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
 /// Canonical vendor name for Muse routes.
 pub const VENDOR_ID: &str = "muse";
 
+/// Raw persona hints from a transcript target, with qualification kept separate.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TranscriptTargetPersonaHint<'a> {
+    Qualified(&'a str),
+    Bare(&'a str),
+}
+
+/// Match a Muse vendor field at the first dot or colon, preferring the prefix.
+pub fn transcript_target_persona_hint(target: &str) -> Option<TranscriptTargetPersonaHint<'_>> {
+    match target.split_once(['.', ':']) {
+        None => Some(TranscriptTargetPersonaHint::Bare(target)),
+        Some((first, second)) if first.eq_ignore_ascii_case(VENDOR_ID) => {
+            Some(TranscriptTargetPersonaHint::Qualified(second))
+        }
+        Some((first, second)) if second.eq_ignore_ascii_case(VENDOR_ID) => {
+            Some(TranscriptTargetPersonaHint::Qualified(first))
+        }
+        Some(_) => None,
+    }
+}
+
 /// Name of the tmux session shared by Muse windows.
 pub const SHARED_TMUX_SESSION: &str = "muse";
 
@@ -214,6 +235,31 @@ pub fn transcript_route_metadata(head: &str, fallback_stem: &str) -> (String, Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_target_persona_hints_keep_the_first_separator_and_raw_spelling() {
+        use TranscriptTargetPersonaHint::{Bare, Qualified};
+
+        for (target, expected) in [
+            ("MUSE.Muse", Some(Qualified("Muse"))),
+            ("mUsE: Fay.More", Some(Qualified(" Fay.More"))),
+            ("Fay :MUSE", Some(Qualified("Fay "))),
+            ("muse.", Some(Qualified(""))),
+            (":MUSE", Some(Qualified(""))),
+            ("muse", Some(Bare("muse"))),
+            (" =Fay ", Some(Bare(" =Fay "))),
+            ("", Some(Bare(""))),
+            ("Fay:Other.muse", None),
+            ("Muse :Fay", None),
+            ("Muſe:Fay", None),
+        ] {
+            assert_eq!(
+                transcript_target_persona_hint(target),
+                expected,
+                "{target:?}"
+            );
+        }
+    }
 
     #[test]
     fn shared_tmux_window_addresses_are_lexical() {
