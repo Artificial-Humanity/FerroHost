@@ -84,9 +84,63 @@ pub fn is_versioned_cli_basename(basename: &str) -> bool {
     basename.starts_with("muse-bin-")
 }
 
+/// Parse Muse flat-transcript and exact-lookup identity from a caller-bounded head.
+/// The last usable ID and first usable working directory keep their lexical spelling.
+pub fn transcript_route_metadata(head: &str, fallback_stem: &str) -> (String, Option<PathBuf>) {
+    let mut session_id = fallback_stem.to_owned();
+    let mut cwd = None;
+    for line in head.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(id) = row
+            .get("session_id")
+            .or_else(|| row.get("sessionId"))
+            .or_else(|| row.get("id"))
+            .and_then(Value::as_str)
+            && !id.is_empty()
+        {
+            session_id = id.to_owned();
+        }
+        if cwd.is_none()
+            && let Some(dir) = row.get("cwd").and_then(Value::as_str)
+            && !dir.is_empty()
+        {
+            cwd = Some(PathBuf::from(dir));
+        }
+    }
+    (session_id, cwd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_route_metadata_keeps_first_present_aliases_and_lexical_fields() {
+        for row in [
+            r#"{"session_id":null,"sessionId":"alias","id":"other","cwd":false}"#,
+            r#"{"sessionId":"","id":"alias","cwd":""}"#,
+            r#"{"session_id":false,"sessionId":"alias"}"#,
+            "malformed",
+        ] {
+            assert_eq!(
+                transcript_route_metadata(row, "stem"),
+                ("stem".into(), None)
+            );
+        }
+        let head = r#"{"session_id":"first","sessionId":"alias","cwd":""}
+{"sessionId":"second","id":"alias","cwd":" ./keep//cwd "}
+malformed
+{"id":" last ","cwd":"/later"}"#;
+        let (id, cwd) = transcript_route_metadata(head, "stem");
+        assert_eq!(id, " last ");
+        assert_eq!(cwd.unwrap().as_os_str(), " ./keep//cwd ");
+        assert_eq!(
+            transcript_route_metadata(r#"{"sessionId":"second","id":"alias"}"#, "stem").0,
+            "second"
+        );
+    }
 
     #[test]
     fn hook_evidence_keeps_the_raw_event_and_lexical_path_matching() {
