@@ -19,6 +19,26 @@ fn default_remote_control() -> bool {
     true
 }
 
+/// When a configuration change (such as model or thinking-effort level) takes effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigEffectiveScope {
+    Immediate,
+    NextTurn,
+    NextLaunch,
+    RestartRequired,
+    Unsupported,
+}
+
+/// Validated configuration specification for a vendor adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VendorConfigSpec {
+    pub normalized_model: Option<String>,
+    pub normalized_thinking_effort: Option<String>,
+    pub model_scope: ConfigEffectiveScope,
+    pub thinking_effort_scope: ConfigEffectiveScope,
+}
+
 /// Input parameters for preparing a vendor CLI launch plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VendorLaunchRequest {

@@ -26,8 +26,10 @@ mod launch;
 mod mcp;
 mod mcp_target;
 mod permissions;
+mod route;
 mod screen;
 mod session;
+mod terminal_prompt;
 mod transcript_path;
 
 pub use adapter::Adapter;
@@ -46,9 +48,9 @@ pub use doctor::{
 pub use error::VendorAdapterError;
 pub use identity::AdapterIdentityBinding;
 pub use launch::{
-    AttachOrResumeRequest, Launch, LaunchPrerequisiteRefusal, LaunchSignInIssue, LaunchSpec,
-    TerminalLaunch, VendorDaemonLaunchEvidence, VendorLaunchOptions, VendorLaunchPlan,
-    VendorLaunchRequest,
+    AttachOrResumeRequest, ConfigEffectiveScope, Launch, LaunchPrerequisiteRefusal,
+    LaunchSignInIssue, LaunchSpec, TerminalLaunch, VendorConfigSpec, VendorDaemonLaunchEvidence,
+    VendorLaunchOptions, VendorLaunchPlan, VendorLaunchRequest,
 };
 pub use mcp::{Mcp, McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue, McpServer};
 pub use mcp_target::{McpProjectLayout, McpProjectTarget};
@@ -56,9 +58,17 @@ pub use permissions::{
     AutoApproval, NativePermissionSupport, Posture, RulePreset, SandboxChoice, Transport,
     UnenforcedDefaults,
 };
-pub use screen::{Screen, StartupPromptRule, is_horizontal_rule_line};
+pub use route::RouteEnvelope;
+pub use screen::{
+    ReadinessEvidence, Screen, ScreenActivityEvidence, ScreenBlockerEvidence, StartupPromptRule,
+    is_horizontal_rule_line, strip_dialog_box_prefix,
+};
 pub use session::{
     AdapterReadiness, PostCompactionContext, Session, TeardownOutcome, TeardownTarget,
     TurnDeliveryOutcome,
+};
+pub use terminal_prompt::{
+    HeadlessWireDialect, TerminalPromptFallback, TerminalPromptHeadlessOutput, TerminalPromptMode,
+    TerminalPromptPlan, TerminalPromptRoute, TerminalPromptSubmission,
 };
 pub use transcript_path::validate_project_jsonl_transcript;

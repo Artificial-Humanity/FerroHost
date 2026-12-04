@@ -1,6 +1,25 @@
 //! Rollout settings and model-cache evidence written by Codex.
 
+use std::path::{Path, PathBuf};
+
 use serde_json::{Map, Value};
+
+/// The model cache the Codex CLI writes under a caller-selected home.
+pub const DEFAULT_MODEL_CACHE_PATH: &str = ".codex/models_cache.json";
+
+/// Models offered when the CLI cache is unavailable, in display order.
+pub const BUILT_IN_MODEL_IDS: [&str; 5] = [
+    "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+];
+
+/// The model cache in an already selected Codex configuration directory.
+pub fn model_cache_path(config_home: &Path) -> PathBuf {
+    config_home.join("models_cache.json")
+}
 
 /// The native permission facts stated by a Codex rollout row.
 #[derive(Debug, PartialEq, Eq)]
@@ -164,4 +183,18 @@ pub fn rollout_settings(jsonl: &str) -> (Option<String>, Option<String>) {
         }
     }
     (model, effort)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_relative_cache_matches_the_config_directory_cache() {
+        let home = Path::new("home");
+        assert_eq!(
+            home.join(DEFAULT_MODEL_CACHE_PATH),
+            model_cache_path(&home.join(".codex"))
+        );
+    }
 }

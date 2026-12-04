@@ -1,7 +1,10 @@
 //! Native interactive launch and screen behavior for the Grok CLI.
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, StartupPromptRule, TerminalLaunch};
+use ferrohost_contracts::{
+    Adapter, Launch, LaunchSpec, ReadinessEvidence, Screen, ScreenActivityEvidence,
+    StartupPromptRule, TerminalLaunch,
+};
 
 /// The text Grok Build prints when launching in an untrusted directory.
 pub const GROK_DIRECTORY_TRUST_PROMPT: &str = "Do you trust the contents of this directory";
@@ -31,6 +34,13 @@ impl Launch for GrokTerminalAdapter {
 impl Screen for GrokTerminalAdapter {
     fn startup_prompt_rules(&self) -> &[StartupPromptRule] {
         &STARTUP_PROMPT_RULES
+    }
+
+    fn readiness_evidence(&self, normalized_screen: &str) -> Option<ReadinessEvidence> {
+        Some(ReadinessEvidence {
+            blocker: None,
+            activity: screen_is_busy(normalized_screen).then_some(ScreenActivityEvidence::Busy),
+        })
     }
 }
 

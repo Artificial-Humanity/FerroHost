@@ -1,0 +1,108 @@
+//! Native endpoint and CLI arguments for delivering input to Codex.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use super::CODEX_BINARY;
+
+/// Control socket relative to `CODEX_HOME` or `~/.codex`.
+pub const CODEX_CONTROL_SOCKET_REL: &str = "app-server-control/app-server-control.sock";
+
+/// Resolve the native control socket from explicit, configured home, or default home paths.
+pub fn resolve_codex_control_socket(
+    sock_override: Option<&OsStr>,
+    codex_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Result<PathBuf, String> {
+    fn non_empty(value: Option<&OsStr>) -> Option<&OsStr> {
+        value.filter(|value| !value.is_empty())
+    }
+    if let Some(socket) = non_empty(sock_override) {
+        return Ok(PathBuf::from(socket));
+    }
+    if let Some(dir) = non_empty(codex_home) {
+        let dir = Path::new(dir);
+        // A relative path would resolve against the daemon's working directory.
+        if !dir.is_absolute() {
+            return Err(format!(
+                "CODEX_HOME must be an absolute path, got `{}`",
+                dir.display()
+            ));
+        }
+        return Ok(dir.join(CODEX_CONTROL_SOCKET_REL));
+    }
+    if let Some(dir) = non_empty(home) {
+        return Ok(Path::new(dir).join(".codex").join(CODEX_CONTROL_SOCKET_REL));
+    }
+    Err("cannot locate the Codex app-server control socket: \
+         set FL_WIRE_CODEX_CONTROL_SOCK, CODEX_HOME or HOME"
+        .to_string())
+}
+
+/// Return the primary queue executable and its optional home-relative fallback.
+///
+/// A supplied override is the sole candidate, including an empty or non-Unicode value.
+/// The caller checks whether the fallback exists and applies its executable admission rules.
+pub fn queue_binary_candidates(
+    binary_override: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> (PathBuf, Option<PathBuf>) {
+    if let Some(binary) = binary_override {
+        return (PathBuf::from(binary), None);
+    }
+    let fallback = home.map(|dir| Path::new(dir).join(".local").join("bin").join(CODEX_BINARY));
+    (PathBuf::from(CODEX_BINARY), fallback)
+}
+
+/// Render the native queue arguments, preserving thread ID and message as distinct arguments.
+pub fn queue_args<'a>(thread_id: &'a str, text: &'a str) -> [&'a str; 5] {
+    ["queue", "--thread", thread_id, "--message", text]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_candidates_keep_override_and_home_paths_lexical() {
+        let home = OsStr::new("relative/../home with spaces");
+        assert_eq!(
+            queue_binary_candidates(None, Some(home)),
+            (
+                PathBuf::from("codex"),
+                Some(PathBuf::from(
+                    "relative/../home with spaces/.local/bin/codex"
+                ))
+            )
+        );
+        assert_eq!(
+            queue_binary_candidates(None, Some(OsStr::new(""))),
+            (
+                PathBuf::from("codex"),
+                Some(PathBuf::from(".local/bin/codex"))
+            )
+        );
+        assert_eq!(
+            queue_binary_candidates(None, None),
+            (PathBuf::from("codex"), None)
+        );
+        for binary in ["", " ./custom codex "] {
+            assert_eq!(
+                queue_binary_candidates(Some(OsStr::new(binary)), Some(home)),
+                (PathBuf::from(binary), None)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queue_candidates_keep_non_unicode_override_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let binary = OsStr::from_bytes(b"custom-\xff");
+        assert_eq!(
+            queue_binary_candidates(Some(binary), Some(OsStr::new("/home/u"))),
+            (PathBuf::from(binary), None)
+        );
+    }
+}

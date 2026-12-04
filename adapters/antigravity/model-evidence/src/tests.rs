@@ -1,5 +1,24 @@
 use super::*;
 
+#[test]
+fn default_plan_model_does_not_require_a_catalog() {
+    let body =
+        r#"{"defaultOverrideModelConfig":{"modelOrAlias":{"model":"  MODEL_PLACEHOLDER_M418  "}}}"#;
+    assert_eq!(
+        parse_default_plan_model(body).as_deref(),
+        Some("MODEL_PLACEHOLDER_M418")
+    );
+    assert!(parse_model_config(body).is_none());
+    for body in [
+        "",
+        "{}",
+        r#"{"defaultOverrideModelConfig":{"modelOrAlias":{"model":"  "}}}"#,
+        r#"{"defaultOverrideModelConfig":{"modelOrAlias":{"model":418}}}"#,
+    ] {
+        assert_eq!(parse_default_plan_model(body), None);
+    }
+}
+
 fn catalog() -> Vec<String> {
     strings(&[
         "gemini-4-argon",

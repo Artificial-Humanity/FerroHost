@@ -1,5 +1,4 @@
-//! The `Screen` contract and its data: the startup prompts the host answers right after a
-//! vendor CLI starts.
+//! The `Screen` contract for startup prompts and native terminal observations.
 //!
 //! `StartupPromptRule` moved from `fl_wire::vendor_adapter` (#635), which re-exports it.
 
@@ -14,13 +13,50 @@ pub struct StartupPromptRule {
     pub warn_on_miss: bool,
 }
 
-/// The `Screen` contract. Phase 1 (#635) holds only the startup prompts; screen profiles and
-/// screen classification come later.
+/// Native observations about a normalized terminal capture. A caller can evaluate the
+/// blocker and activity separately and apply its own delivery policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadinessEvidence {
+    pub blocker: Option<ScreenBlockerEvidence>,
+    pub activity: Option<ScreenActivityEvidence>,
+}
+
+/// Native blocker observed on a terminal capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenBlockerEvidence {
+    SignIn,
+    Dialog,
+    /// Native dialog rows are present. The caller must corroborate the active dialog.
+    DialogCandidate,
+}
+
+/// Native activity or composer observation relevant before sending input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenActivityEvidence {
+    Busy,
+    ComposerUnlocated,
+}
+
+/// Vendor interpretation of terminal screen text.
 pub trait Screen: Adapter {
     /// Interactive startup prompts to poll and answer right after spawning.
     fn startup_prompt_rules(&self) -> &[StartupPromptRule] {
         &[]
     }
+
+    /// Read vendor-specific facts from a capture whose terminal escapes and line endings the
+    /// caller has normalized. `None` indicates unsupported observation. An empty
+    /// `ReadinessEvidence` indicates that the adapter observed no relevant cues.
+    fn readiness_evidence(&self, _normalized_screen: &str) -> Option<ReadinessEvidence> {
+        None
+    }
+}
+
+/// Strip indentation and the optional light then heavy left dialog border from a row.
+pub fn strip_dialog_box_prefix(line: &str) -> &str {
+    let text = line.trim_start();
+    let text = text.strip_prefix('│').map_or(text, str::trim_start);
+    text.strip_prefix('┃').map_or(text, str::trim_start)
 }
 
 fn is_box_drawing_rule_char(ch: char) -> bool {

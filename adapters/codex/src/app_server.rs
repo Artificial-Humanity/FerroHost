@@ -1,6 +1,5 @@
 //! Hosted Codex app-server control over Unix WebSocket JSON-RPC.
 
-use std::ffi::OsStr;
 #[cfg(unix)]
 use std::io::{self, Read, Write};
 #[cfg(unix)]
@@ -17,6 +16,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 #[cfg(unix)]
 use ferrohost_codex_app_server_protocol::{
     Frame, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, decode_server_frame, encode_client_frame,
+};
+pub use ferrohost_codex_terminal::delivery::{
+    CODEX_CONTROL_SOCKET_REL, resolve_codex_control_socket,
 };
 #[cfg(unix)]
 use ferrohost_contracts::valid_release_version;
@@ -52,8 +54,6 @@ const MAX_RPC_REQUEST: usize = 1024 * 1024;
 /// Longest RPC error text carried into a rejection or error string.
 #[cfg(unix)]
 const MAX_ERROR_TEXT: usize = 300;
-/// Control socket relative to `CODEX_HOME` or `~/.codex`.
-pub const CODEX_CONTROL_SOCKET_REL: &str = "app-server-control/app-server-control.sock";
 /// Deadline for connecting to the hosted client's managed daemon.
 #[cfg(unix)]
 const LAUNCH_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
@@ -120,38 +120,6 @@ pub fn archive_codex_target(
         reason,
     })?;
     archive_codex_thread(&sock, thread_id, timeout)
-}
-
-/// Resolve the Codex app-server control socket path from environment/home overrides.
-pub fn resolve_codex_control_socket(
-    sock_override: Option<&OsStr>,
-    codex_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf, String> {
-    fn non_empty(v: Option<&OsStr>) -> Option<&OsStr> {
-        v.filter(|s| !s.is_empty())
-    }
-    if let Some(sock) = non_empty(sock_override) {
-        return Ok(PathBuf::from(sock));
-    }
-    if let Some(dir) = non_empty(codex_home) {
-        let dir = Path::new(dir);
-        if !dir.is_absolute() {
-            return Err(format!(
-                "CODEX_HOME must be an absolute path, got `{}`",
-                dir.display()
-            ));
-        }
-        return Ok(dir.join(CODEX_CONTROL_SOCKET_REL));
-    }
-    if let Some(dir) = non_empty(home) {
-        return Ok(PathBuf::from(dir)
-            .join(".codex")
-            .join(CODEX_CONTROL_SOCKET_REL));
-    }
-    Err("cannot locate the Codex app-server control socket: \
-         set FL_WIRE_CODEX_CONTROL_SOCK, CODEX_HOME or HOME"
-        .to_string())
 }
 
 /// Derive the hosted socket from the configuration directory pinned into the launch.
@@ -1666,6 +1634,44 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::thread::JoinHandle;
     use tempfile::TempDir;
+
+    #[test]
+    fn public_control_socket_helpers_keep_hosted_precedence_and_native_path_bytes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let native_override = OsStr::from_bytes(b" unix://relative/non-unicode-\xff.sock ");
+        let host_home = Path::new("fixture//host-home");
+        assert_eq!(
+            crate::resolve_codex_control_socket(
+                Some(native_override),
+                Some(OsStr::new("invalid-relative-config")),
+                Some(host_home.as_os_str()),
+            )
+            .unwrap()
+            .as_os_str(),
+            native_override,
+        );
+        assert_eq!(
+            crate::resolve_hosted_control_socket(
+                Some(" unix://relative//x.sock "),
+                Some(host_home),
+            )
+            .unwrap()
+            .as_os_str(),
+            "relative//x.sock",
+        );
+        assert_eq!(
+            crate::resolve_hosted_control_socket(Some(" "), Some(host_home))
+                .unwrap()
+                .as_os_str(),
+            "fixture//host-home/.codex/app-server-control/app-server-control.sock",
+        );
+        assert_eq!(
+            crate::CODEX_CONTROL_SOCKET_REL,
+            "app-server-control/app-server-control.sock",
+        );
+    }
 
     #[derive(Debug, Clone)]
     struct Received {

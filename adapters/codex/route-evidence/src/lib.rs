@@ -2,7 +2,27 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
+
+mod direct_binding;
+
+pub use direct_binding::{
+    DirectRouteBinding, LEGACY_ID_FIELDS, LEGACY_TEXT_FIELDS, LEGACY_THREAD_NAME_FIELD,
+};
+
+/// Canonical vendor name for a persisted route envelope.
+pub const VENDOR_ID: &str = "codex";
+
+/// Prefix accepted before a native ID in legacy session lookups.
+pub const LEGACY_SESSION_ID_PREFIX: &str = "codex-";
+
+/// Native payload of a persisted Codex route. The envelope carries the thread ID.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedRoutePayload {
+    pub cwd: Option<PathBuf>,
+}
 
 /// Environment marker naming the Codex sandbox.
 pub const SANDBOX_ENV: &str = "CODEX_SANDBOX";

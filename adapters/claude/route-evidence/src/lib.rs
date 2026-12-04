@@ -1,11 +1,30 @@
-//! Claude transcript paths, native session records, and hook payloads.
+//! Claude transcript paths, native session records, hook payloads, and direct messaging.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
 
+mod direct_binding;
 pub mod hook;
+
+pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socket_pid};
+
+/// Canonical vendor name for a persisted route envelope.
+pub const VENDOR_ID: &str = "claude";
+
+/// Prefix accepted before a native ID in legacy session lookups.
+pub const LEGACY_SESSION_ID_PREFIX: &str = "claude-";
+
+/// Native payload of a persisted Claude route. The envelope carries the session ID.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedRoutePayload {
+    pub pid: u32,
+    pub socket_path: PathBuf,
+    pub key_path: Option<PathBuf>,
+}
 
 /// Environment marker set by the Claude Code harness.
 pub const CLI_MARKER_ENV: &str = "CLAUDECODE";
@@ -66,6 +85,29 @@ pub fn session_id(record: &Value) -> Option<&str> {
 /// The raw native messaging socket path.
 pub fn messaging_socket_path(record: &Value) -> Option<&str> {
     record.get("messagingSocketPath")?.as_str()
+}
+
+/// The raw peer token from a parsed native messaging key file.
+pub fn peer_token(key: &Value) -> Option<&str> {
+    key.get("peerToken")?.as_str()
+}
+
+/// Encode the newline-terminated auth and user frames for a Claude peer prompt.
+pub fn peer_prompt_payload(token: &str, sender: &str, body: &str) -> String {
+    let auth = serde_json::json!({
+        "type": "auth",
+        "token": token,
+    });
+    let user = serde_json::json!({
+        "type": "user",
+        "from": sender,
+        "priority": "next",
+        "message": {
+            "role": "user",
+            "content": body,
+        }
+    });
+    format!("{auth}\n{user}\n")
 }
 
 /// The raw session name.
@@ -130,9 +172,84 @@ pub fn project_transcript_candidates(
         .map(move |entry| entry.path().join(&file_name))
 }
 
+/// Decode the text of a user turn from one native transcript row.
+pub fn user_turn_text(line: &str) -> Option<String> {
+    let line = line.trim();
+    if !line.contains("\"user\"") {
+        return None;
+    }
+    let row: Value = serde_json::from_str(line).ok()?;
+    if row.get("type").and_then(Value::as_str) != Some("user")
+        || row.get("isMeta").and_then(Value::as_bool) == Some(true)
+        || row.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+        || row.get("synthetic_reason").is_some()
+        || row.pointer("/message/synthetic_reason").is_some()
+        || row.get("toolUseResult").is_some()
+    {
+        return None;
+    }
+
+    match row.pointer("/message/content")? {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => {
+            let mut turn_text = String::new();
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(text) = block.get("text").and_then(Value::as_str)
+                {
+                    if !turn_text.is_empty() {
+                        turn_text.push('\n');
+                    }
+                    turn_text.push_str(text);
+                }
+            }
+            Some(turn_text)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_turn_text_preserves_literal_prefilter_and_marker_types() {
+        assert_eq!(
+            user_turn_text(r#"{"type":"us\u0065r","message":{"content":"text"}}"#),
+            None
+        );
+        assert_eq!(
+            user_turn_text(r#"{"type":"us\u0065r","isMeta":"true","isCompactSummary":1,"message":{"role":"user","content":"  text\n"}}"#).as_deref(),
+            Some("  text\n")
+        );
+        for line in [
+            r#"{"type":"user","toolUseResult":null,"message":{"content":"text"}}"#,
+            r#"{"type":"user","synthetic_reason":null,"message":{"content":"text"}}"#,
+            r#"{"type":"user","message":{"synthetic_reason":null,"content":"text"}}"#,
+        ] {
+            assert_eq!(user_turn_text(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn user_turn_text_preserves_text_block_order_and_joining() {
+        let line = serde_json::json!({
+            "type": "user",
+            "message": {
+                "content": [
+                    {"type": "text", "text": ""},
+                    {"type": "tool_result", "text": "ignored"},
+                    {"type": "text", "text": "first"},
+                    {"type": "text", "text": ""},
+                    {"type": "text", "text": 42},
+                    {"type": "text", "text": "last"},
+                ],
+            },
+        })
+        .to_string();
+        assert_eq!(user_turn_text(&line).as_deref(), Some("first\n\nlast"));
+    }
 
     #[test]
     fn session_record_pid_requires_a_lowercase_json_extension_and_a_numeric_stem() {
@@ -164,6 +281,23 @@ mod tests {
         assert_eq!(session_status(&record), Some("  SHELL  "));
         assert_eq!(session_id(&serde_json::json!({"sessionId": 42})), None);
         assert_eq!(messaging_socket_path(&Value::Null), None);
+    }
+
+    #[test]
+    fn messaging_key_accepts_only_the_raw_peer_token_string() {
+        for token in ["", "  token\n"] {
+            assert_eq!(
+                peer_token(&serde_json::json!({"peerToken": token})),
+                Some(token)
+            );
+        }
+        for key in [
+            serde_json::json!({"peer_token": "other field"}),
+            serde_json::json!({"peerToken": null}),
+            serde_json::json!({"peerToken": 42}),
+        ] {
+            assert_eq!(peer_token(&key), None);
+        }
     }
 
     #[test]

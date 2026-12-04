@@ -1,6 +1,8 @@
 //! Native Claude terminal launch, startup rules, and model context evidence.
 
-use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, StartupPromptRule, TerminalLaunch};
+use ferrohost_contracts::{
+    Adapter, Launch, LaunchSpec, ReadinessEvidence, Screen, StartupPromptRule, TerminalLaunch,
+};
 
 mod context_evidence;
 mod launch_args;
@@ -58,6 +60,10 @@ impl Launch for ClaudeTerminalAdapter {
 impl Screen for ClaudeTerminalAdapter {
     fn startup_prompt_rules(&self) -> &[StartupPromptRule] {
         std::slice::from_ref(&CLAUDE_AUTO_MODE_RULE)
+    }
+
+    fn readiness_evidence(&self, normalized_screen: &str) -> Option<ReadinessEvidence> {
+        Some(screen::readiness_evidence(normalized_screen))
     }
 }
 

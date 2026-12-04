@@ -286,6 +286,7 @@ name = "ferrohost-antigravity-connect-rpc"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -313,6 +314,17 @@ dependencies = [
 [[package]]
 name = "ferrohost-antigravity-route-evidence"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ferrohost-antigravity-transcript-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "ferrohost-claude-attempt"
@@ -339,11 +351,15 @@ dependencies = [
 [[package]]
 name = "ferrohost-claude-quota-evidence"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "ferrohost-claude-route-evidence"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
 ]
 
@@ -437,6 +453,7 @@ dependencies = [
 name = "ferrohost-codex-route-evidence"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
 ]
 
@@ -448,9 +465,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-codex-transcript-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-codex-usage-evidence"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde_json",
 ]
 
@@ -492,6 +517,7 @@ name = "ferrohost-grok-permission-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "toml",
 ]
 
 [[package]]
@@ -504,6 +530,11 @@ dependencies = [
 [[package]]
 name = "ferrohost-grok-route-evidence"
 version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ferrohost-grok-terminal"
@@ -511,6 +542,10 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
 ]
+
+[[package]]
+name = "ferrohost-grok-transcript-evidence"
+version = "0.1.0"
 
 [[package]]
 name = "ferrohost-lemonade-model-evidence"
@@ -560,6 +595,7 @@ name = "ferrohost-muse-permission-syntax"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+ "serde_json",
 ]
 
 [[package]]
@@ -572,6 +608,11 @@ dependencies = [
 [[package]]
 name = "ferrohost-muse-route-evidence"
 version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ferrohost-muse-terminal"

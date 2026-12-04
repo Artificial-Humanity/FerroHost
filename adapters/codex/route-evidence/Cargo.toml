@@ -8,4 +8,5 @@ publish = false
 description = "Codex transcript paths and rollout route metadata"
 
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true

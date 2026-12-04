@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 
 use ferrohost_codex_terminal::extend_launch_options;
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{VendorAdapterError, VendorLaunchPlan, VendorLaunchRequest};
+use ferrohost_contracts::{
+    ConfigEffectiveScope, VendorAdapterError, VendorConfigSpec, VendorLaunchPlan,
+    VendorLaunchRequest,
+};
 
 use crate::{CODEX_BINARY, CODEX_BINARY_ENV_VAR};
 
@@ -112,6 +115,21 @@ pub fn validate_hosted_config(
         None => None,
     };
     Ok((model, effort))
+}
+
+/// Validate hosted Codex settings and report when each setting takes effect.
+pub fn validate_hosted_config_spec(
+    model: Option<&str>,
+    thinking_effort: Option<&str>,
+) -> Result<VendorConfigSpec, VendorAdapterError> {
+    let (normalized_model, normalized_thinking_effort) =
+        validate_hosted_config(model, thinking_effort)?;
+    Ok(VendorConfigSpec {
+        normalized_model,
+        normalized_thinking_effort,
+        model_scope: ConfigEffectiveScope::NextTurn,
+        thinking_effort_scope: ConfigEffectiveScope::NextTurn,
+    })
 }
 
 /// Render hosted Codex argv with precompiled permissions and validated launch options.
