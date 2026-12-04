@@ -144,6 +144,7 @@ version = "0.1.0"
 dependencies = [
  "ferrohost-antigravity-mcp-target",
  "ferrohost-antigravity-model-evidence",
+ "ferrohost-antigravity-route-evidence",
  "ferrohost-contracts",
 ]
 

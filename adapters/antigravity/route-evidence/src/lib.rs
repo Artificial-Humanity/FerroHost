@@ -15,6 +15,12 @@ pub use cli_log::{cli_log_candidates, read_cli_log_ports};
 /// Canonical vendor name used in native hosted fallback session names.
 pub const VENDOR_ID: &str = "antigravity";
 
+/// Default executable name for the Antigravity CLI.
+pub const AGY_BINARY: &str = "agy";
+
+/// Arguments to run the Antigravity CLI's own updater.
+pub const SELF_UPDATE_ARGS: &[&str] = &["update"];
+
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "agy-";
 
@@ -269,7 +275,7 @@ pub fn full_transcript_path(compact: &Path) -> PathBuf {
 
 /// Match either native CLI basename using exact case.
 pub fn is_cli_basename(basename: &str) -> bool {
-    matches!(basename, LEGACY_NAME | VENDOR_ID)
+    matches!(basename, AGY_BINARY | VENDOR_ID)
 }
 
 #[cfg(test)]

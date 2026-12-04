@@ -8,6 +8,12 @@ use ferrohost_contracts::{
     StartupPromptRule, TerminalLaunch,
 };
 
+/// Default Grok executable name.
+pub const GROK_BINARY: &str = "grok";
+
+/// Arguments to update Grok Build to the latest version.
+pub const SELF_UPDATE_ARGS: &[&str] = &["update"];
+
 /// The text Grok Build prints when launching in an untrusted directory.
 pub const GROK_DIRECTORY_TRUST_PROMPT: &str = "Do you trust the contents of this directory";
 
@@ -32,7 +38,7 @@ impl Adapter for GrokTerminalAdapter {
 
 impl Launch for GrokTerminalAdapter {
     fn default_binary(&self) -> &str {
-        "grok"
+        GROK_BINARY
     }
 }
 

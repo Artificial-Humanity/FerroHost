@@ -8,6 +8,8 @@ pub mod screen;
 
 /// Default Codex executable name.
 pub const CODEX_BINARY: &str = "codex";
+/// Arguments to run the Codex CLI's own updater.
+pub const SELF_UPDATE_ARGS: &[&str] = &["update"];
 /// Environment override for the Codex executable.
 pub const CODEX_BINARY_ENV_VAR: &str = "FL_WIRE_CODEX_BIN";
 const REMOTE_CONTROL_ARGS: [&str; 2] = ["--remote", "unix://"];

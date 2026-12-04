@@ -24,6 +24,9 @@ pub use workflow_path::{ClaudeWorkflowPath, claude_workflow_path};
 /// Default Claude executable name, including on Windows.
 pub const CLAUDE_BINARY: &str = "claude";
 
+/// Arguments to run Claude Code's own updater.
+pub const SELF_UPDATE_ARGS: &[&str] = &["update"];
+
 /// Environment variable for the Claude executable override.
 pub const CLAUDE_BINARY_ENV_VAR: &str = "FL_WIRE_CLAUDE_BIN";
 const REMOTE_CONTROL_ARG: &str = "--remote-control";
