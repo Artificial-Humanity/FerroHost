@@ -2,7 +2,6 @@
 
 mod catalog;
 mod mcp;
-mod terminal;
 
 use std::path::Path;
 
@@ -11,8 +10,8 @@ use ferrohost_contracts::{Doctor, VendorCliVersionProbe, valid_release_version};
 
 pub use catalog::AntigravityCatalogAdapter;
 pub use ferrohost_antigravity_model_evidence::{agy_cli_model_id, split_agy_thinking_suffix};
+pub use ferrohost_antigravity_terminal::{AGY_PROJECT_TRUST_PROMPT, AntigravityTerminalAdapter};
 pub use mcp::AntigravityMcpAdapter;
-pub use terminal::{AGY_PROJECT_TRUST_PROMPT, AntigravityTerminalAdapter};
 
 const AUTO_UPDATE_DISABLED: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
