@@ -3,6 +3,7 @@
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 
 mod execpolicy;
+mod filesystem;
 mod launch_axes;
 mod web;
 
@@ -10,6 +11,8 @@ pub use execpolicy::{
     ExecpolicyFidelity, ExecpolicyIntent, ExecpolicyPattern, ExecpolicyTranslation,
     translate_execpolicy_rule,
 };
+pub use filesystem::{FULL_DISK_READ_OVERRIDE, FilesystemReceipt, FilesystemRestriction};
+use filesystem::{TEMP_EXCLUSION_KEYS, WORKSPACE_WRITE_TABLE, WRITABLE_ROOTS_KEY};
 pub use launch_axes::{ApprovalPolicy, ApprovalReviewer, LaunchAxes, SandboxMode};
 pub use web::{
     WebControlUpdate, WebFidelity, WebLeg, WebRuleIntent, WebRuleTranslation, WebSearch,
@@ -100,13 +103,18 @@ pub fn render_project_config<'a>(
         output.push_str(&format!("web_search = {}\n", quoted(search)));
     }
     if let Some(workspace) = workspace_write {
-        output.push_str("\n[sandbox_workspace_write]\n");
+        output.push_str(&format!("\n[{WORKSPACE_WRITE_TABLE}]\n"));
         output.push_str(&format!("network_access = {}\n", workspace.network_access));
         if let Some(roots) = workspace.writable_roots {
-            output.push_str(&format!("writable_roots = [{}]\n", quoted_list(roots)));
+            output.push_str(&format!(
+                "{WRITABLE_ROOTS_KEY} = [{}]\n",
+                quoted_list(roots)
+            ));
         }
         if workspace.exclude_tmp {
-            output.push_str("exclude_slash_tmp = true\nexclude_tmpdir_env_var = true\n");
+            for key in TEMP_EXCLUSION_KEYS {
+                output.push_str(&format!("{key} = true\n"));
+            }
         }
     }
     for server in disabled_mcp_servers {
