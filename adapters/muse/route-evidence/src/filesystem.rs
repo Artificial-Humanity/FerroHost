@@ -36,6 +36,35 @@ pub fn route_session_roots(home: &Path, xdg_data_home: Option<&Path>) -> Vec<Pat
     roots
 }
 
+/// Normalize a direct transcript lookup ID. An empty value permits persona lookup.
+pub fn transcript_lookup_id(session_id: &str) -> Option<&str> {
+    let session_id = session_id.trim();
+    (!session_id.is_empty()).then_some(session_id)
+}
+
+/// Normalize an ID for filesystem resolution, which can also select a session directory.
+pub fn filesystem_lookup_id(session_id: &str) -> Option<&str> {
+    let session_id = transcript_lookup_id(session_id)?;
+    (!session_id.contains(['/', '\\']) && !session_id.starts_with('.')).then_some(session_id)
+}
+
+/// Find the first transcript with the exact ID in the supplied scan order.
+/// Read a transcript's shared row metadata only when its directory ID and stem do not match.
+pub fn find_transcript_by_session_id<'a>(
+    transcripts: &'a [SessionTranscript],
+    session_id: &str,
+    mut read_row_session_id: impl FnMut(&Path, &str) -> String,
+) -> Option<&'a Path> {
+    transcripts
+        .iter()
+        .find(|transcript| {
+            transcript.dir_session_id.as_deref() == Some(session_id)
+                || transcript.stem == session_id
+                || read_row_session_id(&transcript.path, &transcript.stem) == session_id
+        })
+        .map(|transcript| transcript.path.as_path())
+}
+
 /// Find the first exact session directory, returning its transcript path when it is a file.
 pub fn resolve_session_directory(roots: &[PathBuf], session_id: &str) -> Option<PathBuf> {
     for root in roots {
@@ -160,5 +189,43 @@ mod tests {
             route_session_roots(home, Some(Path::new("")))[1].as_os_str(),
             format!("muse{separator}sessions").as_str()
         );
+    }
+
+    #[test]
+    fn exact_transcript_selection_uses_metadata_in_candidate_order_and_reads_lazily() {
+        let candidates = [
+            SessionTranscript {
+                path: PathBuf::from("z-row.jsonl"),
+                stem: "z-row".into(),
+                dir_session_id: None,
+            },
+            SessionTranscript {
+                path: PathBuf::from("target.jsonl"),
+                stem: "target".into(),
+                dir_session_id: None,
+            },
+            SessionTranscript {
+                path: PathBuf::from("target/session.jsonl"),
+                stem: "session".into(),
+                dir_session_id: Some("target".into()),
+            },
+        ];
+        let found = find_transcript_by_session_id(&candidates, "target", |path, stem| {
+            assert_eq!(path, Path::new("z-row.jsonl"));
+            assert_eq!(stem, "z-row");
+            "target".into()
+        });
+        assert_eq!(found, Some(Path::new("z-row.jsonl")));
+
+        let found = find_transcript_by_session_id(&candidates, "target", |path, stem| {
+            assert_eq!(path, Path::new("z-row.jsonl"));
+            stem.into()
+        });
+        assert_eq!(found, Some(Path::new("target.jsonl")));
+
+        let found = find_transcript_by_session_id(&candidates[2..], "target", |_, _| {
+            panic!("an exact directory ID needs no metadata")
+        });
+        assert_eq!(found, Some(Path::new("target/session.jsonl")));
     }
 }
