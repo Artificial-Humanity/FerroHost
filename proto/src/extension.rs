@@ -1,4 +1,5 @@
 //! Opt-in messages, bounded reliable framing, and rendered PTY snapshots.
+use std::borrow::Borrow;
 use std::fmt;
 
 use base64::Engine;
@@ -620,6 +621,20 @@ pub struct SessionSummary {
     pub input: InputState,
 }
 
+impl SessionSummary {
+    /// Select the entry for the exact logical session with the highest numeric stream epoch.
+    /// Host instance and child state do not affect selection. The last entry wins an epoch tie.
+    pub fn latest_for_session<T: Borrow<Self>>(
+        sessions: impl IntoIterator<Item = T>,
+        session: &SessionId,
+    ) -> Option<T> {
+        sessions
+            .into_iter()
+            .filter(|summary| &summary.borrow().stream.session == session)
+            .max_by_key(|summary| summary.borrow().stream.epoch.0)
+    }
+}
+
 fn bounded_sessions<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<SessionSummary>, D::Error> {
     struct Visitor;
     impl<'de> de::Visitor<'de> for Visitor {
@@ -1126,6 +1141,49 @@ impl ReliableReassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latest_for_session_selects_the_last_highest_epoch_from_owned_or_borrowed_inventory() {
+        let wanted = SessionId::new("Ada").unwrap();
+        let other = SessionId::new("ada").unwrap();
+        let summary = |session: &SessionId, epoch, host| SessionSummary {
+            stream: StreamId {
+                host: HostInstance::new([host; 16]),
+                session: session.clone(),
+                epoch: SessionEpoch(epoch),
+            },
+            mode: SessionMode::ReliablePipe,
+            state: ChildState::Running(crate::ChildRecord {
+                session: session.clone(),
+                session_epoch: SessionEpoch(epoch),
+                kind: SpawnKind::Pipe,
+                pid: 123,
+                input: InputState::Writable,
+                started_at_ms: 1_000,
+                exit: None,
+                consumer_stalled: false,
+            }),
+            acked: 0,
+            latest: 0,
+            input: InputState::Writable,
+        };
+        let tied_last = summary(&wanted, 10, 2);
+        let inventory = vec![
+            summary(&wanted, 10, 1),
+            summary(&other, u64::MAX, 1),
+            tied_last.clone(),
+            summary(&wanted, 9, 2),
+        ];
+        let borrowed = SessionSummary::latest_for_session(inventory.as_slice(), &wanted).unwrap();
+        assert!(std::ptr::eq(borrowed, &inventory[2]));
+        let missing = SessionId::new("missing").unwrap();
+        assert!(SessionSummary::latest_for_session(inventory.as_slice(), &missing).is_none());
+        assert_eq!(
+            SessionSummary::latest_for_session(inventory, &wanted),
+            Some(tied_last)
+        );
+    }
+
     fn hosted_exit_frame(tail: &str) -> crate::Frame {
         crate::Frame {
             kind: crate::FrameKind::Response,
