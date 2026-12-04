@@ -15,6 +15,9 @@ pub use cli_log::{cli_log_candidates, read_cli_log_ports};
 /// Canonical vendor name used in native hosted fallback session names.
 pub const VENDOR_ID: &str = "antigravity";
 
+/// Short vendor ID used in legacy routes and hosted fallback session names.
+pub const LEGACY_ROUTE_ID: &str = "agy";
+
 /// Default executable name for the Antigravity CLI.
 pub const AGY_BINARY: &str = "agy";
 
@@ -36,8 +39,6 @@ pub struct PersistedRoutePayload {
     pub csrf_token: Option<String>,
     pub agentapi_exe: Option<PathBuf>,
 }
-
-const LEGACY_NAME: &str = "agy";
 
 /// Environment marker set by the Antigravity harness.
 pub const AGENT_ENV: &str = "ANTIGRAVITY_AGENT";
@@ -187,15 +188,18 @@ impl QuotaRpc {
 /// Read a legacy persona hint from the native conversation ID.
 pub fn host_fallback_persona_hint(conversation_id: &str) -> Option<&str> {
     let conversation_id = conversation_id.trim();
-    let matches_vendor =
-        |part: &str| part.eq_ignore_ascii_case(VENDOR_ID) || part.eq_ignore_ascii_case(LEGACY_NAME);
+    let matches_vendor = |part: &str| {
+        part.eq_ignore_ascii_case(VENDOR_ID) || part.eq_ignore_ascii_case(LEGACY_ROUTE_ID)
+    };
     if let Some((first, second)) = conversation_id.split_once(['.', ':']) {
         if matches_vendor(second) {
             return Some(first);
         }
         return matches_vendor(first).then_some(second);
     }
-    conversation_id.strip_prefix(LEGACY_NAME)?.strip_prefix('-')
+    conversation_id
+        .strip_prefix(LEGACY_ROUTE_ID)?
+        .strip_prefix('-')
 }
 
 /// Return the native Antigravity CLI directory under the given home.
