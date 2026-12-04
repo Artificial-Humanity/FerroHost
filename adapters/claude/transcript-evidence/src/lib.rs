@@ -1,6 +1,13 @@
-//! Native usage, rate-limit, and permission-mode evidence from Claude transcript rows.
+//! Native usage, rate-limit, permission-mode, and display evidence from Claude transcripts.
 
 use serde_json::Value;
+
+pub mod display;
+
+/// Whether the row is marked as a sidechain by an explicit Boolean flag.
+pub fn is_sidechain(row: &Value) -> bool {
+    row.get("isSidechain").and_then(Value::as_bool) == Some(true)
+}
 
 /// Read the newest stated permission mode in the supplied JSONL.
 ///
@@ -15,7 +22,7 @@ pub fn latest_permission_mode(jsonl: &str) -> Option<String> {
                 return None;
             }
             let row: Value = serde_json::from_str(line.trim()).ok()?;
-            if row.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            if is_sidechain(&row) {
                 return None;
             }
             Some(row.get("permissionMode")?.as_str().map(ToOwned::to_owned))
