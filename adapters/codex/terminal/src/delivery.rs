@@ -1,6 +1,7 @@
 //! Native endpoint and CLI arguments for delivering input to Codex.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::CODEX_BINARY;
@@ -8,12 +9,51 @@ use super::CODEX_BINARY;
 /// Control socket relative to `CODEX_HOME` or `~/.codex`.
 pub const CODEX_CONTROL_SOCKET_REL: &str = "app-server-control/app-server-control.sock";
 
+/// Why the native control socket path could not be resolved.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CodexControlSocketError {
+    /// A nonempty configured Codex home was relative.
+    RelativeCodexHome(PathBuf),
+    /// No socket override or nonempty home was supplied.
+    MissingHome,
+}
+
+impl fmt::Display for CodexControlSocketError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RelativeCodexHome(path) => {
+                write!(
+                    f,
+                    "CODEX_HOME must be an absolute path, got `{}`",
+                    path.display()
+                )
+            }
+            Self::MissingHome => f.write_str(
+                "cannot locate the Codex app-server control socket: \
+                 set FL_WIRE_CODEX_CONTROL_SOCK, CODEX_HOME or HOME",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CodexControlSocketError {}
+
 /// Resolve the native control socket from explicit, configured home, or default home paths.
 pub fn resolve_codex_control_socket(
     sock_override: Option<&OsStr>,
     codex_home: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> Result<PathBuf, String> {
+    resolve_codex_control_socket_path(sock_override, codex_home, home)
+        .map_err(|err| err.to_string())
+}
+
+/// Resolve the native control socket with a structured failure for caller diagnostics.
+pub fn resolve_codex_control_socket_path(
+    sock_override: Option<&OsStr>,
+    codex_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Result<PathBuf, CodexControlSocketError> {
     fn non_empty(value: Option<&OsStr>) -> Option<&OsStr> {
         value.filter(|value| !value.is_empty())
     }
@@ -24,19 +64,14 @@ pub fn resolve_codex_control_socket(
         let dir = Path::new(dir);
         // A relative path would resolve against the daemon's working directory.
         if !dir.is_absolute() {
-            return Err(format!(
-                "CODEX_HOME must be an absolute path, got `{}`",
-                dir.display()
-            ));
+            return Err(CodexControlSocketError::RelativeCodexHome(dir.to_owned()));
         }
         return Ok(dir.join(CODEX_CONTROL_SOCKET_REL));
     }
     if let Some(dir) = non_empty(home) {
         return Ok(Path::new(dir).join(".codex").join(CODEX_CONTROL_SOCKET_REL));
     }
-    Err("cannot locate the Codex app-server control socket: \
-         set FL_WIRE_CODEX_CONTROL_SOCK, CODEX_HOME or HOME"
-        .to_string())
+    Err(CodexControlSocketError::MissingHome)
 }
 
 /// Return the primary queue executable and its optional home-relative fallback.
