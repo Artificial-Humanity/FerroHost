@@ -185,6 +185,34 @@ pub fn rollout_settings(jsonl: &str) -> (Option<String>, Option<String>) {
     (model, effort)
 }
 
+/// The selected model and effort. A model supplied by config is a global default.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedModel {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub model_is_default: bool,
+}
+
+/// Resolve decoded rollout settings against configured defaults.
+pub fn resolve_model(
+    (session_model, session_effort): (Option<String>, Option<String>),
+    config_model: Option<&str>,
+    config_effort: Option<&str>,
+) -> ResolvedModel {
+    let has_session_model = session_model.is_some();
+    // A live rollout model without effort must not inherit the configured effort.
+    let effort = session_effort.or_else(|| {
+        config_effort
+            .filter(|_| !has_session_model)
+            .map(str::to_owned)
+    });
+    ResolvedModel {
+        model: session_model.or_else(|| config_model.map(str::to_owned)),
+        effort,
+        model_is_default: !has_session_model && config_model.is_some(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

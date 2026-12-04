@@ -56,6 +56,25 @@ pub fn model_defaults(config: &toml::Table) -> ModelDefaults {
     }
 }
 
+/// The selected model and effort. A model supplied by config is a global default.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedModel {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub model_is_default: bool,
+}
+
+/// Resolve the summary model against configured defaults. Effort comes from config independently.
+pub fn resolve_model(session_model: Option<String>, config: Option<&toml::Table>) -> ResolvedModel {
+    let defaults = config.map(model_defaults).unwrap_or_default();
+    let model_is_default = session_model.is_none() && defaults.model.is_some();
+    ResolvedModel {
+        model: session_model.or(defaults.model),
+        effort: defaults.reasoning_effort,
+        model_is_default,
+    }
+}
+
 fn trimmed_nonblank(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_owned())
