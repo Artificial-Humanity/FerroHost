@@ -11,11 +11,15 @@ pub mod hook;
 mod messaging_key;
 #[cfg(unix)]
 mod peer_socket;
+mod terminal_address;
 
 pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socket_pid};
 pub use messaging_key::{read_claude_key, resolve_claude_key_path};
 #[cfg(unix)]
 pub use peer_socket::{PeerSocketError, send_peer_prompt};
+pub use terminal_address::{
+    has_hosted_session_suffix, qualified_host_target, transcript_target_persona_hint,
+};
 
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "claude";
