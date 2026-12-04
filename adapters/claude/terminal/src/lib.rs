@@ -6,6 +6,7 @@ use ferrohost_contracts::{
 
 mod context_evidence;
 mod launch_args;
+mod model_facts;
 mod screen;
 mod session_validation;
 mod workflow_path;
@@ -17,6 +18,7 @@ pub use launch_args::{
     display_name_for_persona, normalize_plain_model, plain_terminal_effort, plain_thinking_level,
     session_id_candidates_from_cmdline, split_window_tag, validate_hosted_config,
 };
+pub use model_facts::{CLAUDE_STOCK_MODELS, ClaudeStockModel};
 pub use screen::PartialPasteMarker;
 pub use session_validation::{is_valid_session_id, validate_session_id, validate_transcript_path};
 pub use workflow_path::{ClaudeWorkflowPath, claude_workflow_path};
