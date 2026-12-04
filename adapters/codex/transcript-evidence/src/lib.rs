@@ -116,6 +116,109 @@ pub fn rollout_message_role(role: &str, joined_text: &str) -> Option<&'static st
     }
 }
 
+/// One complete native hook prompt and any literal hook tags inside its body.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HookPrompt<'a> {
+    pub body: &'a str,
+    pub contains_literal_tag: bool,
+}
+
+/// Read one complete Codex hook prompt, retaining its trimmed body as a slice.
+/// Reject malformed opening attributes, incomplete wrappers, and adjacent elements.
+pub fn parse_hook_prompt(text: &str) -> Option<HookPrompt<'_>> {
+    const OPEN: &str = "<hook_prompt";
+    const CLOSE: &str = "</hook_prompt>";
+    let rest = text.trim().strip_prefix(OPEN)?;
+    let tag_end = hook_prompt_open_tag_end(rest)?;
+    let inner = rest[tag_end + 1..].trim().strip_suffix(CLOSE)?.trim();
+    let quoted = inner.contains(OPEN) || inner.contains(CLOSE);
+    // Two elements side by side are not one hook turn.
+    if quoted
+        && inner
+            .match_indices(CLOSE)
+            .any(|(at, _)| inner[at + CLOSE.len()..].trim_start().starts_with(OPEN))
+    {
+        return None;
+    }
+    Some(HookPrompt {
+        body: inner,
+        contains_literal_tag: quoted,
+    })
+}
+
+/// Where the opening tag of a hook element ends: the byte index of its `>` in `rest`, the text
+/// after `<hook_prompt`. `None` unless what comes before the `>` is zero or more attributes,
+/// each after at least one ASCII whitespace character: a name (`[A-Za-z_:][A-Za-z0-9_:.-]*`)
+/// that stands alone or has `=` (ASCII whitespace around it allowed) and a double-quoted,
+/// single-quoted or unquoted value. A quoted value may hold any character (so `>` in it does
+/// not end the tag) and must be followed by ASCII whitespace or the `>`. An unquoted value is
+/// not empty and has no whitespace, quote, `=`, `<`, `>` or backtick. `<hook_prompt/>`,
+/// `<hook_prompt_x>` and non-ASCII whitespace as a separator are not tags of this element.
+fn hook_prompt_open_tag_end(rest: &str) -> Option<usize> {
+    fn skip_ws(b: &[u8], mut i: usize) -> usize {
+        while b
+            .get(i)
+            .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+        {
+            i += 1;
+        }
+        i
+    }
+    let b = rest.as_bytes();
+    let mut i = 0;
+    loop {
+        let after_ws = skip_ws(b, i);
+        if b.get(after_ws) == Some(&b'>') {
+            return Some(after_ws);
+        }
+        // An attribute needs a separator before it.
+        if after_ws == i {
+            return None;
+        }
+        i = after_ws;
+        if !b
+            .get(i)
+            .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b':'))
+        {
+            return None;
+        }
+        while b
+            .get(i)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'.' | b'-'))
+        {
+            i += 1;
+        }
+        let eq = skip_ws(b, i);
+        if b.get(eq) != Some(&b'=') {
+            // A boolean attribute; the next round wants a separator or the `>`.
+            continue;
+        }
+        let value = skip_ws(b, eq + 1);
+        match b.get(value) {
+            Some(&q @ (b'"' | b'\'')) => {
+                // Quote bytes are ASCII, so these indices are char boundaries.
+                let close = rest[value + 1..].find(q as char)?;
+                i = value + 1 + close + 1;
+                if !b.get(i).is_some_and(|c| *c == b'>' || skip_ws(b, i) > i) {
+                    return None;
+                }
+            }
+            _ => {
+                let len = rest[value..]
+                    .find(|c: char| c == '>' || c.is_ascii_whitespace())
+                    .unwrap_or(rest.len() - value);
+                let unquoted = &rest[value..value + len];
+                if unquoted.is_empty()
+                    || unquoted.contains(|c: char| c.is_whitespace() || "\"'=<`".contains(c))
+                {
+                    return None;
+                }
+                i = value + len;
+            }
+        }
+    }
+}
+
 /// Decode one rollout row. An unrecognized envelope returns `None`, so the
 /// caller can try its generic JSONL parser. Recognized envelopes stay consumed
 /// even if a payload is missing, malformed, or of an unsupported type.
@@ -180,6 +283,50 @@ fn response_item(payload: &Value) -> RolloutRecord<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn hook_prompt_keeps_trimmed_unicode_body_and_literal_tags() {
+        for (raw, body, contains_literal_tag) in [
+            (
+                " \n<hook_prompt a='é>猫' disabled> \nпривет 🌱\t</hook_prompt> \n",
+                "привет 🌱",
+                false,
+            ),
+            (
+                "<hook_prompt a=α>log <hook_prompt>x</hook_prompt> tail</hook_prompt>",
+                "log <hook_prompt>x</hook_prompt> tail",
+                true,
+            ),
+            (
+                "<hook_prompt>literal </hook_prompt> survives</hook_prompt>",
+                "literal </hook_prompt> survives",
+                true,
+            ),
+            ("<hook_prompt> \n</hook_prompt>", "", false),
+        ] {
+            assert_eq!(
+                parse_hook_prompt(raw),
+                Some(HookPrompt {
+                    body,
+                    contains_literal_tag
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn hook_prompt_refuses_invalid_wrappers() {
+        for raw in [
+            "<hook_prompt a=\"x\"b>text</hook_prompt>",
+            "<hook_prompt\u{a0}a=x>text</hook_prompt>",
+            "<hook_prompt/>text</hook_prompt>",
+            "<hook_prompt a=x>text",
+            "<hook_prompt>one</hook_prompt>\n<hook_prompt>two</hook_prompt>",
+            "<hook_prompt>one</hook_prompt> trailing",
+        ] {
+            assert_eq!(parse_hook_prompt(raw), None, "{raw:?}");
+        }
+    }
 
     #[test]
     fn rollout_message_roles_apply_only_to_exact_roles_and_leading_markers() {
