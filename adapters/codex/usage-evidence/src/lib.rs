@@ -7,7 +7,8 @@ mod quota;
 
 pub use account::{read_account_plan, rollout_matches_account_home};
 pub use quota::{
-    QuotaRecord, QuotaWindowEvidence, account_plan_from_auth, normalize_codex_plan, quota_records,
+    QuotaRecord, QuotaWindowEvidence, RolloutQuota, account_plan_from_auth, latest_rollout_quota,
+    normalize_codex_plan, quota_records,
 };
 
 /// Native context measurements from the same Codex token-count record.
