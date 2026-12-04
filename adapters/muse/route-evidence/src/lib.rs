@@ -17,6 +17,22 @@ pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
 /// Canonical vendor name for Muse routes.
 pub const VENDOR_ID: &str = "muse";
 
+/// Name of the tmux session shared by Muse windows.
+pub const SHARED_TMUX_SESSION: &str = "muse";
+
+/// Address a window in the shared session, preserving the supplied window name.
+pub fn shared_tmux_window_target(window: &str) -> String {
+    format!("{SHARED_TMUX_SESSION}:{window}")
+}
+
+/// Match an exact shared-session address with a nonempty window name.
+pub fn is_shared_tmux_window_target(target: &str) -> bool {
+    target
+        .strip_prefix(SHARED_TMUX_SESSION)
+        .and_then(|suffix| suffix.strip_prefix(':'))
+        .is_some_and(|window| !window.is_empty())
+}
+
 /// A Muse tmux name and the raw field that may name its persona.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TmuxPersonaCandidate<'a> {
@@ -29,7 +45,7 @@ pub fn tmux_persona_candidate<'a>(
     session: &'a str,
     window: &'a str,
 ) -> Option<TmuxPersonaCandidate<'a>> {
-    if session == VENDOR_ID {
+    if session == SHARED_TMUX_SESSION {
         Some(TmuxPersonaCandidate::Shared(window))
     } else if window == VENDOR_ID {
         Some(TmuxPersonaCandidate::PerPersona(session))
@@ -136,6 +152,34 @@ pub fn transcript_route_metadata(head: &str, fallback_stem: &str) -> (String, Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_tmux_window_addresses_are_lexical() {
+        for (window, target, recognized) in [
+            ("ada", "muse:ada", true),
+            ("muse", "muse:muse", true),
+            ("", "muse:", false),
+            (" ", "muse: ", true),
+            ("  Ada:child  ", "muse:  Ada:child  ", true),
+        ] {
+            assert_eq!(shared_tmux_window_target(window), target);
+            assert_eq!(
+                is_shared_tmux_window_target(target),
+                recognized,
+                "{target:?}"
+            );
+        }
+        for target in [
+            "muse",
+            "Muse:ada",
+            "muse-copy:ada",
+            "muse :ada",
+            "Ada:muse",
+            "=muse:=ada",
+        ] {
+            assert!(!is_shared_tmux_window_target(target), "{target:?}");
+        }
+    }
 
     #[test]
     fn tmux_persona_candidate_uses_exact_names_and_prefers_the_shared_session() {
