@@ -11,6 +11,7 @@ description = "Claude Code vendor adapter for FerroHost"
 ferrohost-claude-mcp-target = { path = "mcp-target" }
 ferrohost-adapter-support = { path = "../support" }
 ferrohost-claude-session-maintenance = { path = "session-maintenance" }
+ferrohost-claude-settings-syntax = { path = "settings-syntax" }
 ferrohost-claude-terminal = { path = "terminal" }
 ferrohost-contracts = { path = "../../contracts" }
 serde_json.workspace = true

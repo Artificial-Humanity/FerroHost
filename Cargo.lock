@@ -154,6 +154,7 @@ dependencies = [
  "ferrohost-adapter-support",
  "ferrohost-claude-mcp-target",
  "ferrohost-claude-session-maintenance",
+ "ferrohost-claude-settings-syntax",
  "ferrohost-claude-terminal",
  "ferrohost-contracts",
  "serde_json",
