@@ -9,7 +9,8 @@ mod filesystem;
 mod terminal_prompt;
 
 pub use filesystem::{
-    SessionTranscript, resolve_session_directory, route_session_roots, transcripts,
+    SessionTranscript, filesystem_lookup_id, find_transcript_by_session_id,
+    resolve_session_directory, route_session_roots, transcript_lookup_id, transcripts,
 };
 pub use terminal_prompt::{MuseTerminalPromptRoute, terminal_prompt_envelope};
 
