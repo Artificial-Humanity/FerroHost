@@ -2,11 +2,108 @@ use std::path::{Path, PathBuf};
 
 use ferrohost_claude_terminal::{build_hosted_args, validate_hosted_config, validate_session_id};
 use ferrohost_contracts::{
-    AttachOrResumeRequest, ConfigEffectiveScope, VendorAdapterError, VendorConfigSpec,
-    VendorLaunchPlan, VendorLaunchRequest,
+    Adapter, AttachOrResumeRequest, ConfigEffectiveScope, HostedPermissionFallback, Launch,
+    PostCompactionContext, Session, TeardownOutcome, TeardownTarget, VendorAdapterError,
+    VendorConfigSpec, VendorHostAdapter, VendorLaunchPlan, VendorLaunchRequest,
+    resolve_hosted_permission_args,
 };
 
-use crate::{CLAUDE_BINARY, CLAUDE_BINARY_ENV_VAR, ClaudeHostedLaunch};
+use crate::{CLAUDE_BINARY, CLAUDE_BINARY_ENV_VAR, ClaudeHostedLaunch, ClaudeSessionAdapter};
+
+/// Hosted Claude launch and session operations.
+#[derive(Debug)]
+pub struct HostedClaudeAdapter {
+    permission_fallback: HostedPermissionFallback,
+}
+
+impl HostedClaudeAdapter {
+    /// Compose with the caller's Claude-specific compiler for legacy posture-only requests.
+    pub const fn new(permission_fallback: HostedPermissionFallback) -> Self {
+        Self {
+            permission_fallback,
+        }
+    }
+}
+
+impl Adapter for HostedClaudeAdapter {
+    fn vendor_id(&self) -> &'static str {
+        CLAUDE_BINARY
+    }
+}
+
+impl Launch for HostedClaudeAdapter {
+    fn default_binary(&self) -> &str {
+        CLAUDE_BINARY
+    }
+
+    fn prepare_launch(
+        &self,
+        request: &VendorLaunchRequest,
+    ) -> Result<VendorLaunchPlan, VendorAdapterError> {
+        let permission_args = resolve_hosted_permission_args(
+            request.permission_args.as_deref(),
+            request.posture,
+            request.auto_approval,
+            self.permission_fallback,
+        )?;
+        prepare_hosted_launch(request, permission_args)
+    }
+
+    fn prepare_resume(
+        &self,
+        request: &AttachOrResumeRequest,
+    ) -> Result<VendorLaunchPlan, VendorAdapterError> {
+        let permission_args = resolve_hosted_permission_args(
+            request.permission_args.as_deref(),
+            request.posture,
+            request.auto_approval,
+            self.permission_fallback,
+        )?;
+        prepare_hosted_resume(request, permission_args)
+    }
+}
+
+impl VendorHostAdapter for HostedClaudeAdapter {
+    fn binary_env_var(&self) -> Option<&str> {
+        Some(CLAUDE_BINARY_ENV_VAR)
+    }
+
+    fn validate_config(
+        &self,
+        model: Option<&str>,
+        thinking_effort: Option<&str>,
+    ) -> Result<VendorConfigSpec, VendorAdapterError> {
+        validate_hosted_config_spec(model, thinking_effort)
+    }
+}
+
+impl Session for HostedClaudeAdapter {
+    fn find_active_session_transcript_path(
+        &self,
+        home_dir: &Path,
+        vendor_session_id: &str,
+    ) -> Result<Option<PathBuf>, VendorAdapterError> {
+        ClaudeSessionAdapter.find_active_session_transcript_path(home_dir, vendor_session_id)
+    }
+
+    fn repair_session_transcript_tail(
+        &self,
+        transcript_path: &Path,
+    ) -> Result<usize, VendorAdapterError> {
+        ClaudeSessionAdapter.repair_session_transcript_tail(transcript_path)
+    }
+
+    fn estimate_post_compaction_context(
+        &self,
+        transcript_path: &Path,
+    ) -> Result<PostCompactionContext, VendorAdapterError> {
+        ClaudeSessionAdapter.estimate_post_compaction_context(transcript_path)
+    }
+
+    fn archive(&self, target: &TeardownTarget) -> Result<TeardownOutcome, VendorAdapterError> {
+        ClaudeSessionAdapter.archive(target)
+    }
+}
 
 /// Validate hosted Claude settings and report when each setting takes effect.
 pub fn validate_hosted_config_spec(

@@ -8,8 +8,21 @@ use serde_json::Value;
 
 mod direct_binding;
 pub mod hook;
+mod messaging_key;
+#[cfg(unix)]
+mod peer_socket;
+mod terminal_address;
 
-pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socket_pid};
+pub use direct_binding::{
+    DirectRouteBinding, LEGACY_PID_FIELD, LEGACY_TEXT_FIELDS, LEGACY_TYPED_FIELDS,
+    messaging_socket_pid,
+};
+pub use messaging_key::{read_claude_key, resolve_claude_key_path};
+#[cfg(unix)]
+pub use peer_socket::{PeerSocketError, send_peer_prompt};
+pub use terminal_address::{
+    has_hosted_session_suffix, qualified_host_target, transcript_target_persona_hint,
+};
 
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "claude";
@@ -35,6 +48,18 @@ pub const SESSION_ID_ENV: &str = "CLAUDE_SESSION_ID";
 /// Native messaging socket path.
 pub const MESSAGING_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
 
+const DATA_DIR_NAME: &str = ".claude";
+
+/// Return the default Claude data directory without resolving the path.
+pub fn default_data_dir(home: &Path) -> PathBuf {
+    home.join(DATA_DIR_NAME)
+}
+
+/// Match the case-sensitive Claude marker in a lossy transcript path string.
+pub fn has_transcript_path_marker(path: &str) -> bool {
+    path.contains(DATA_DIR_NAME)
+}
+
 /// Return the default Usage discovery root with its legacy lexical spelling.
 pub fn usage_transcript_root(home: &Path) -> PathBuf {
     home.join(".claude/projects")
@@ -49,9 +74,49 @@ pub fn usage_transcript_stem(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str()
 }
 
+/// Read the raw parent candidate from the nearest Claude subagent directory.
+/// The caller validates the returned ID.
+pub fn usage_subagent_parent_candidate<'a>(session_id: &str, path: &'a Path) -> Option<&'a str> {
+    if !session_id.starts_with("agent-") {
+        return None;
+    }
+    let subagents = path
+        .parent()?
+        .ancestors()
+        .find(|p| p.file_name().and_then(|name| name.to_str()) == Some("subagents"))?;
+    subagents.parent()?.file_name()?.to_str()
+}
+
+/// Native timestamp evidence for a structurally attributed usage transcript.
+#[derive(Debug, PartialEq)]
+pub struct UsageSubagentRecord {
+    pub timestamp: Option<Value>,
+}
+
+/// Decode the first record when available. An explicit string session ID that
+/// differs from the raw parent invalidates attribution.
+pub fn usage_subagent_first_record(
+    first_line: Option<&[u8]>,
+    parent: &str,
+) -> Option<UsageSubagentRecord> {
+    let mut record = first_line.and_then(|line| serde_json::from_slice::<Value>(line).ok());
+    if record
+        .as_ref()
+        .and_then(session_id)
+        .is_some_and(|reported| reported != parent)
+    {
+        return None;
+    }
+    let timestamp = record
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|fields| fields.remove("timestamp"));
+    Some(UsageSubagentRecord { timestamp })
+}
+
 /// Return the default native sessions directory without resolving the path.
 pub fn sessions_root(home: &Path) -> PathBuf {
-    home.join(".claude").join("sessions")
+    default_data_dir(home).join("sessions")
 }
 
 fn is_json_path(path: &Path) -> bool {
@@ -128,6 +193,26 @@ pub fn session_tmux(record: &Value) -> Option<&str> {
 /// The raw session status.
 pub fn session_status(record: &Value) -> Option<&str> {
     record.get("status")?.as_str()
+}
+
+/// Activity reported by a Claude session record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionActivity {
+    Idle,
+    Shell,
+    Busy,
+    Other,
+}
+
+/// Classify a nonempty session status after trimming and ASCII case folding.
+pub fn session_activity(record: &Value) -> Option<SessionActivity> {
+    match session_status(record)?.trim() {
+        "" => None,
+        status if status.eq_ignore_ascii_case("idle") => Some(SessionActivity::Idle),
+        status if status.eq_ignore_ascii_case("shell") => Some(SessionActivity::Shell),
+        status if status.eq_ignore_ascii_case("busy") => Some(SessionActivity::Busy),
+        _ => Some(SessionActivity::Other),
+    }
 }
 
 /// Take the final dot-separated component of the trimmed reported tmux target.
@@ -279,6 +364,7 @@ mod tests {
         assert_eq!(session_tmux(&record), Some("  main:@1.%legacy-pane  "));
         assert_eq!(reported_tmux_pane(&record), Some("%legacy-pane"));
         assert_eq!(session_status(&record), Some("  SHELL  "));
+        assert_eq!(session_activity(&record), Some(SessionActivity::Shell));
         assert_eq!(session_id(&serde_json::json!({"sessionId": 42})), None);
         assert_eq!(messaging_socket_path(&Value::Null), None);
     }
@@ -309,6 +395,77 @@ mod tests {
             ("p/id.JSONL", None),
         ] {
             assert_eq!(usage_transcript_stem(Path::new(path)), stem);
+        }
+    }
+
+    #[test]
+    fn usage_subagent_parent_candidate_uses_nearest_directory_and_supplied_id() {
+        let raw = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+        let direct = Path::new(raw).join("subagents/ordinary.jsonl");
+        assert_eq!(
+            usage_subagent_parent_candidate("agent-x", &direct),
+            Some(raw)
+        );
+        assert_eq!(usage_subagent_parent_candidate("Agent-x", &direct), None);
+
+        let nested = Path::new(raw).join("subagents/inner/subagents/workflows/w/agent-x.jsonl");
+        assert_eq!(
+            usage_subagent_parent_candidate("agent-x", &nested),
+            Some("inner")
+        );
+        assert_eq!(usage_subagent_parent_candidate("ordinary", &nested), None);
+        assert_eq!(
+            usage_subagent_parent_candidate("agent-x", Path::new("subagents/agent-x.jsonl")),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn usage_subagent_parent_candidate_does_not_fall_back_past_non_utf8_parent() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new("outer/subagents")
+            .join(OsStr::from_bytes(b"\xff"))
+            .join("subagents/agent-x.jsonl");
+        assert_eq!(usage_subagent_parent_candidate("agent-x", &path), None);
+    }
+
+    #[test]
+    fn usage_subagent_first_record_keeps_structural_attribution_without_native_evidence() {
+        let unavailable: [Option<&[u8]>; 5] =
+            [None, Some(b""), Some(b"{"), Some(b"[{}]"), Some(b"\xff")];
+        for line in unavailable {
+            assert_eq!(
+                usage_subagent_first_record(line, "parent"),
+                Some(UsageSubagentRecord { timestamp: None })
+            );
+        }
+        for (line, timestamp) in [
+            (r#"{"timestamp":null}"#, Value::Null),
+            (r#"{"sessionId":42,"timestamp":7}"#, Value::from(7)),
+            (
+                r#"{"sessionId":"parent","timestamp":" 2026-11-10T12:30:00Z "}"#,
+                Value::from(" 2026-11-10T12:30:00Z "),
+            ),
+        ] {
+            assert_eq!(
+                usage_subagent_first_record(Some(line.as_bytes()), "parent"),
+                Some(UsageSubagentRecord {
+                    timestamp: Some(timestamp),
+                })
+            );
+        }
+        for line in [
+            r#"{"sessionId":""}"#,
+            r#"{"sessionId":"Parent"}"#,
+            r#"{"sessionId":"parent "}"#,
+        ] {
+            assert_eq!(
+                usage_subagent_first_record(Some(line.as_bytes()), "parent"),
+                None
+            );
         }
     }
 }

@@ -1,4 +1,23 @@
-//! Evidence in Grok's user-labelled transcript text.
+//! Native Grok transcript reasoning summaries and user-labelled text.
+
+use serde_json::Value;
+
+/// Read nonblank summary fragments in their original order, preserving whitespace.
+pub fn reasoning_summary_parts(row: &Value) -> impl Iterator<Item = &str> {
+    let summary = if row.get("type").and_then(Value::as_str) == Some("reasoning") {
+        row.get("summary").and_then(Value::as_array)
+    } else {
+        None
+    };
+    summary
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            item.as_str()
+                .or_else(|| item.get("text").and_then(Value::as_str))
+        })
+        .filter(|text| !text.trim().is_empty())
+}
 
 /// Grok records harness instructions and actual prompts with the same role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

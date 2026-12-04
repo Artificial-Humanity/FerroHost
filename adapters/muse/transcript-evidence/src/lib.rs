@@ -10,6 +10,28 @@ pub fn is_accepted_user_intent(row: &Value) -> bool {
     row.get("payload_type").and_then(Value::as_str) == Some(ACCEPTED_USER_INTENT_TYPE)
 }
 
+/// Project user-side model messages in source order using the caller's identity text rules.
+/// The envelope can carry identity evidence with any event kind. Callers can narrow the
+/// eligible events before projecting the messages.
+pub fn identity_model_messages_text(
+    row: &Value,
+    mut project_content: impl FnMut(&Value) -> Option<String>,
+) -> Option<String> {
+    let parts: Vec<String> = row
+        .pointer("/payload/model_messages")?
+        .as_array()?
+        .iter()
+        .filter(|message| {
+            message
+                .get("role")
+                .and_then(Value::as_str)
+                .is_none_or(|role| role.eq_ignore_ascii_case("user"))
+        })
+        .filter_map(|message| message.get("content").and_then(&mut project_content))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// Extract the nonempty text forms from a Muse accepted user intent JSONL row.
 /// This is the delivery evidence view, with exact user roles and text block tags.
 pub fn accepted_user_intent_texts(line: &str) -> Vec<String> {
@@ -201,6 +223,39 @@ pub fn quota_events(transcript: &str) -> impl Iterator<Item = QuotaEvent> + '_ {
     })
 }
 
+/// The latest active subscription exhaustion reported by a Muse transcript.
+#[derive(Debug, PartialEq, Eq)]
+pub struct QuotaExhaustion {
+    pub reason: String,
+    pub resets_at_ms: Option<u64>,
+    pub observed_at_ms: Option<u64>,
+}
+
+/// Track exhaustion in file order. Completion clears it, and only the latest
+/// remaining failure is checked for expiry against the caller's clock.
+pub fn latest_quota_exhaustion(
+    transcript: &str,
+    now_ms: u64,
+    mut parse_observed_timestamp: impl FnMut(&Value) -> Option<u64>,
+    mut parse_reset_timestamp: impl FnMut(&str) -> Option<u64>,
+) -> Option<QuotaExhaustion> {
+    let mut exhaustion = None;
+    for event in quota_events(transcript) {
+        exhaustion = match event {
+            QuotaEvent::ModelCompleted => None,
+            QuotaEvent::Exhausted {
+                reason,
+                observed_at,
+            } => Some(QuotaExhaustion {
+                resets_at_ms: reset_token_from_reason(&reason).and_then(&mut parse_reset_timestamp),
+                reason,
+                observed_at_ms: observed_at.as_ref().and_then(&mut parse_observed_timestamp),
+            }),
+        };
+    }
+    exhaustion.filter(|current| current.resets_at_ms.is_none_or(|reset| reset > now_ms))
+}
+
 /// Extract the first reset token from an exhaustion reason for the caller to parse.
 pub fn reset_token_from_reason(reason: &str) -> Option<&str> {
     reason.split_once("resets at ")?.1.split_whitespace().next()
@@ -314,6 +369,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn identity_model_messages_project_only_user_side_content_in_order() {
+        let row = json!({"payload_type": "another.event", "payload": {"model_messages": [
+            {"role": "assistant", "content": "excluded"},
+            {"role": "USER", "content": "first"},
+            {"content": null},
+            {"role": 7, "content": ""},
+            {"role": "user"},
+            {"role": "user", "content": "last"}
+        ]}});
+        let mut projected = Vec::new();
+        let text = identity_model_messages_text(&row, |content| {
+            projected.push(content.clone());
+            content.as_str().map(str::to_owned)
+        });
+        assert_eq!(
+            projected,
+            [json!("first"), Value::Null, json!(""), json!("last")]
+        );
+        assert_eq!(text.as_deref(), Some("first\n\nlast"));
+        assert_eq!(identity_model_messages_text(&row, |_| None), None);
+    }
+
+    #[test]
     fn display_intent_keeps_content_from_all_roles_in_order() {
         let row = serde_json::json!({
             "payload_type": "runtime.user_intent.accepted",
@@ -410,6 +488,53 @@ mod tests {
             Some("2099-01-01T00:00:00Z.")
         );
         assert_eq!(reset_token_from_reason("quota resets at   "), None);
+    }
+
+    #[test]
+    fn quota_timeline_replaces_exhaustion_before_applying_expiry() {
+        let row = |event| json!({"payload_type": "runtime.session", "payload": {"event": event}});
+        let failure = |kind, reason| row(json!({"kind": kind, "reason": reason}));
+        let mut first = failure("failed", "Subscription quota exhausted, resets at 50");
+        first["recorded_at"] = json!(90);
+        let latest_reason = " Subscription quota exhausted, resets at 30 ";
+        let mut latest = failure("model_failure_terminal_intent", latest_reason);
+        latest["timestamp"] = json!("70");
+        let transcript = format!("{first}\n{latest}\n");
+        let current = |raw: &str, now_ms| {
+            latest_quota_exhaustion(
+                raw,
+                now_ms,
+                |value| value.as_u64().or_else(|| value.as_str()?.parse().ok()),
+                |token| token.parse().ok(),
+            )
+        };
+        assert_eq!(
+            current(&transcript, 29),
+            Some(QuotaExhaustion {
+                reason: latest_reason.to_string(),
+                resets_at_ms: Some(30),
+                observed_at_ms: Some(70),
+            }),
+        );
+        assert_eq!(current(&transcript, 30), None);
+        assert_eq!(current(&transcript, 31), None);
+
+        let unknown_reason = "Subscription quota exhausted, resets at invalid";
+        let mut unknown = failure("failed", unknown_reason);
+        unknown["recorded_at"] = Value::Null;
+        unknown["timestamp"] = json!(60);
+        let completed = row(json!({"kind": "model_completed"}));
+        let replaced = format!("{transcript}{unknown}\n");
+        let cleared = format!("{replaced}{completed}\n");
+        let resumed = format!("{cleared}{unknown}");
+        let exhaustion_without_times = Some(QuotaExhaustion {
+            reason: unknown_reason.to_string(),
+            resets_at_ms: None,
+            observed_at_ms: None,
+        });
+        assert_eq!(current(&replaced, 29), exhaustion_without_times);
+        assert_eq!(current(&cleared, 29), None);
+        assert_eq!(current(&resumed, 29), exhaustion_without_times);
     }
 
     #[test]

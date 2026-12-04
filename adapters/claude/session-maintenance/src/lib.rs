@@ -336,6 +336,20 @@ pub fn claude_queued_prompt(val: &Value) -> Option<&Value> {
     })
 }
 
+/// Display evidence from a conversational queued prompt attachment.
+pub struct ClaudeQueuedPromptEvidence<'a> {
+    pub prompt: &'a Value,
+    pub timestamp: Option<&'a str>,
+}
+
+pub fn claude_queued_prompt_evidence(val: &Value) -> Option<ClaudeQueuedPromptEvidence<'_>> {
+    let attachment = claude_queued_prompt(val)?;
+    Some(ClaudeQueuedPromptEvidence {
+        prompt: attachment.get("prompt")?,
+        timestamp: attachment.get("timestamp").and_then(Value::as_str),
+    })
+}
+
 // Match the hub's text extraction for queued prompt blocks. Thinking and tool calls
 // are not conversational text; nested tool results may contain further text blocks.
 fn extract_queued_prompt_text(content: &Value, parts: &mut Vec<String>) {

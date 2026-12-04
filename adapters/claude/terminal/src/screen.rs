@@ -1,6 +1,6 @@
 use ferrohost_contracts::{
-    ReadinessEvidence, ScreenActivityEvidence, ScreenBlockerEvidence, is_horizontal_rule_line,
-    strip_dialog_box_prefix,
+    ComposerGeometry, ReadinessEvidence, ScreenActivityEvidence, ScreenBlockerEvidence,
+    is_horizontal_rule_line, strip_dialog_box_prefix,
 };
 
 use crate::ClaudeTerminalAdapter;
@@ -29,6 +29,9 @@ pub(crate) fn readiness_evidence(normalized_screen: &str) -> ReadinessEvidence {
 }
 
 impl ClaudeTerminalAdapter {
+    /// Native geometry used to locate the terminal composer.
+    pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::RuleDelimited;
+
     /// Recognize the native workspace-trust prompt in normalized screen rows, top to bottom.
     /// The caller strips leading whitespace and dialog-box prefixes before passing the rows.
     pub fn is_workspace_trust_dialog<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {

@@ -5,16 +5,61 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
+mod filesystem;
 mod headless_wire;
 mod terminal_prompt;
 
-pub use terminal_prompt::{GrokTerminalPromptRoute, terminal_prompt_envelope};
+pub use filesystem::{
+    RouteCandidate, find_session_transcript, flat_file_is_headless, read_active_sessions,
+    read_session_summary, route_candidates, route_directory_id, session_directories,
+    session_is_headless, session_summary_path, summary_is_headless,
+};
+pub use terminal_prompt::{
+    GrokTerminalPromptRoute, ordered_terminal_targets, terminal_prompt_envelope,
+};
 
 /// Canonical vendor name for Grok routes.
 pub const VENDOR_ID: &str = "grok";
 
+/// Return the raw tmux session name as a persona candidate for an exact Grok window.
+pub fn tmux_persona_candidate<'a>(session: &'a str, window: &str) -> Option<&'a str> {
+    (window == VENDOR_ID).then_some(session)
+}
+
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "grok-";
+
+const SESSION_ID_FIELD: &str = "session_id";
+const SESSION_ID_ALIAS: &str = "sessionId";
+const CWD_FIELD: &str = "cwd";
+const TMUX_TARGET_FIELD: &str = "tmux_target";
+const TMUX_PANE_FIELD: &str = "tmux_pane";
+
+/// Primary session ID and its alias in flat legacy rows.
+pub const LEGACY_ID_FIELDS: [&str; 2] = [SESSION_ID_FIELD, SESSION_ID_ALIAS];
+
+/// PID field accepted in flat legacy route rows.
+pub const LEGACY_PID_FIELD: &str = "pid";
+
+/// Text fields accepted in flat legacy route rows, including unused discovery hints.
+pub const LEGACY_TEXT_FIELDS: &[&str] = &[
+    SESSION_ID_FIELD,
+    SESSION_ID_ALIAS,
+    CWD_FIELD,
+    TMUX_TARGET_FIELD,
+    TMUX_PANE_FIELD,
+    "grok_exe",
+    "transcript_path",
+    "tmux_session",
+];
+
+/// Fields accepted inside the tagged legacy route (aside from its kind).
+pub const LEGACY_TYPED_FIELDS: &[&str] = &[
+    SESSION_ID_FIELD,
+    CWD_FIELD,
+    TMUX_TARGET_FIELD,
+    TMUX_PANE_FIELD,
+];
 
 /// Persisted terminal binding, including the working directory outside the prompt projection.
 #[derive(Deserialize)]
@@ -25,11 +70,59 @@ pub struct PersistedRoutePayload {
     pub tmux_pane: Option<String>,
 }
 
+impl PersistedRoutePayload {
+    /// Decode historical flat route evidence. A present primary ID masks its alias.
+    pub fn from_legacy(item: &Value) -> Option<(&str, Self)> {
+        let session_id = item
+            .get(SESSION_ID_FIELD)
+            .or_else(|| item.get(SESSION_ID_ALIAS))?
+            .as_str()?;
+        let tmux_hint = |field| {
+            item.get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|hint| !hint.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        Some((
+            session_id,
+            Self {
+                cwd: item
+                    .get(CWD_FIELD)
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from),
+                tmux_target: tmux_hint(TMUX_TARGET_FIELD),
+                tmux_pane: tmux_hint(TMUX_PANE_FIELD),
+            },
+        ))
+    }
+}
+
 /// Session ID exported by the Grok harness.
 pub const SESSION_ID_ENV: &str = "GROK_SESSION_ID";
 
 /// Hook event name exported by the Grok harness for lifecycle hook invocations.
 pub const HOOK_EVENT_ENV: &str = "GROK_HOOK_EVENT";
+
+/// Read the native hook event field, preserving presence for non-string values.
+pub fn hook_event_field(payload: &Value) -> Option<&Value> {
+    payload.get("hookEventName")
+}
+
+/// Read the hook's session ID field, preserving presence for non-string values.
+pub fn hook_session_field(payload: &Value) -> Option<&Value> {
+    payload.get("sessionId")
+}
+
+/// Match the Grok hook's case-sensitive marker in a lossy transcript path string.
+pub fn hook_transcript_path_matches(path: &str) -> bool {
+    has_transcript_path_marker(path)
+}
+
+/// Match the case-sensitive Grok marker in a lossy transcript path string.
+pub fn has_transcript_path_marker(path: &str) -> bool {
+    path.contains(".grok")
+}
 
 const CHAT_HISTORY_TRANSCRIPT: &str = "chat_history.jsonl";
 
@@ -210,9 +303,91 @@ pub fn is_cli_variant_basename(basename: &str) -> bool {
     basename.starts_with("grok-")
 }
 
+/// Parse Grok flat-transcript identity from a caller-bounded head.
+/// The last usable ID and first usable working directory keep their lexical spelling.
+pub fn transcript_route_metadata(head: &str, fallback_stem: &str) -> (String, Option<PathBuf>) {
+    let mut session_id = fallback_stem.to_owned();
+    let mut cwd = None;
+    for line in head.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(id) = row
+            .get("session_id")
+            .or_else(|| row.get("sessionId"))
+            .or_else(|| row.get("id"))
+            .and_then(Value::as_str)
+            && !id.is_empty()
+        {
+            session_id = id.to_owned();
+        }
+        if cwd.is_none()
+            && let Some(dir) = row.get("cwd").and_then(Value::as_str)
+            && !dir.is_empty()
+        {
+            cwd = Some(PathBuf::from(dir));
+        }
+    }
+    (session_id, cwd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmux_persona_candidate_requires_an_exact_window_and_preserves_the_session() {
+        for (session, window, expected) in [
+            ("  Ada-Old  ", "grok", Some("  Ada-Old  ")),
+            ("GroK", "grok", Some("GroK")),
+            ("", "grok", Some("")),
+            ("grok", "grok", Some("grok")),
+            ("Ada", "Grok", None),
+            ("Ada", "grok ", None),
+            ("Ada", "grok-copy", None),
+            ("grok", "Ada", None),
+        ] {
+            assert_eq!(tmux_persona_candidate(session, window), expected);
+        }
+    }
+
+    #[test]
+    fn transcript_route_metadata_keeps_first_present_aliases_and_lexical_fields() {
+        for row in [
+            r#"{"session_id":null,"sessionId":"alias","id":"other","cwd":false}"#,
+            r#"{"sessionId":"","id":"alias","cwd":""}"#,
+            r#"{"session_id":false,"sessionId":"alias"}"#,
+            "malformed",
+        ] {
+            assert_eq!(
+                transcript_route_metadata(row, "stem"),
+                ("stem".into(), None)
+            );
+        }
+        let head = r#"{"session_id":"first","sessionId":"alias","cwd":""}
+{"sessionId":"second","id":"alias","cwd":" ./keep//cwd "}
+malformed
+{"id":" last ","cwd":"/later"}"#;
+        let (id, cwd) = transcript_route_metadata(head, "stem");
+        assert_eq!(id, " last ");
+        assert_eq!(cwd.unwrap().as_os_str(), " ./keep//cwd ");
+        assert_eq!(
+            transcript_route_metadata(r#"{"sessionId":"second","id":"alias"}"#, "stem").0,
+            "second"
+        );
+    }
+
+    #[test]
+    fn hook_evidence_keeps_raw_fields_and_lexical_path_matching() {
+        let payload = serde_json::json!({"hookEventName": null, "sessionId": 42});
+        assert_eq!(hook_event_field(&payload), Some(&Value::Null));
+        assert_eq!(hook_session_field(&payload), Some(&serde_json::json!(42)));
+        let aliases = serde_json::json!({"hook_event_name": "Stop", "session_id": "alias"});
+        assert_eq!(hook_event_field(&aliases), None);
+        assert_eq!(hook_session_field(&aliases), None);
+        assert!(hook_transcript_path_matches("history.grok-copy.jsonl"));
+        assert!(!hook_transcript_path_matches("history.Grok-copy.jsonl"));
+    }
 
     #[test]
     fn active_session_path_is_lexical_and_array_is_required() {

@@ -1,17 +1,61 @@
 //! Native Antigravity route, transcript, and quota request facts.
 
 pub mod agentapi;
+mod brain;
+mod cli_log;
+pub mod control;
 
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
 
+pub use brain::{PassiveBrainCandidate, passive_brain_candidates};
+pub use cli_log::{cli_log_candidates, read_cli_log_ports};
+
 /// Canonical vendor name used in native hosted fallback session names.
 pub const VENDOR_ID: &str = "antigravity";
 
+/// Short vendor ID used in legacy routes and hosted fallback session names.
+pub const LEGACY_ROUTE_ID: &str = "agy";
+
+/// Default executable name for the Antigravity CLI.
+pub const AGY_BINARY: &str = "agy";
+
+/// Antigravity's legacy skill directory relative to the user's home.
+pub const HOME_SKILLS_DIR: &str = ".gemini/config/skills";
+
+/// Arguments to run the Antigravity CLI's own updater.
+pub const SELF_UPDATE_ARGS: &[&str] = &["update"];
+
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "agy-";
+
+const CONVERSATION_ID_FIELD: &str = "conversation_id";
+const LS_ADDRESS_FIELD: &str = "ls_address";
+const CSRF_TOKEN_FIELD: &str = "csrf_token";
+const AGENTAPI_EXE_FIELD: &str = "agentapi_exe";
+
+/// PID field accepted in flat legacy route rows.
+pub const LEGACY_PID_FIELD: &str = "ls_pid";
+
+/// Text fields accepted in flat legacy route rows, including unused discovery hints.
+pub const LEGACY_TEXT_FIELDS: &[&str] = &[
+    CONVERSATION_ID_FIELD,
+    LS_ADDRESS_FIELD,
+    CSRF_TOKEN_FIELD,
+    AGENTAPI_EXE_FIELD,
+    "cwd",
+];
+
+/// Fields accepted inside the tagged legacy route (aside from its kind).
+pub const LEGACY_TYPED_FIELDS: &[&str] = &[
+    CONVERSATION_ID_FIELD,
+    LEGACY_PID_FIELD,
+    LS_ADDRESS_FIELD,
+    CSRF_TOKEN_FIELD,
+    AGENTAPI_EXE_FIELD,
+];
 
 /// Native payload of a persisted Antigravity route. The envelope carries the conversation ID.
 #[derive(Deserialize)]
@@ -23,7 +67,34 @@ pub struct PersistedRoutePayload {
     pub agentapi_exe: Option<PathBuf>,
 }
 
-const LEGACY_NAME: &str = "agy";
+impl PersistedRoutePayload {
+    /// Decode historical flat route evidence. Strict writers validate the original row.
+    pub fn from_legacy(item: &Value) -> Option<(&str, Self)> {
+        let conversation_id = item.get(CONVERSATION_ID_FIELD)?.as_str()?;
+        Some((
+            conversation_id,
+            Self {
+                // The historical recovery reader narrows wide PIDs.
+                ls_pid: item
+                    .get(LEGACY_PID_FIELD)
+                    .and_then(Value::as_u64)
+                    .map(|pid| pid as u32),
+                ls_address: item
+                    .get(LS_ADDRESS_FIELD)
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                csrf_token: item
+                    .get(CSRF_TOKEN_FIELD)
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                agentapi_exe: item
+                    .get(AGENTAPI_EXE_FIELD)
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from),
+            },
+        ))
+    }
+}
 
 /// Environment marker set by the Antigravity harness.
 pub const AGENT_ENV: &str = "ANTIGRAVITY_AGENT";
@@ -173,15 +244,28 @@ impl QuotaRpc {
 /// Read a legacy persona hint from the native conversation ID.
 pub fn host_fallback_persona_hint(conversation_id: &str) -> Option<&str> {
     let conversation_id = conversation_id.trim();
-    let matches_vendor =
-        |part: &str| part.eq_ignore_ascii_case(VENDOR_ID) || part.eq_ignore_ascii_case(LEGACY_NAME);
+    let matches_vendor = |part: &str| {
+        part.eq_ignore_ascii_case(VENDOR_ID) || part.eq_ignore_ascii_case(LEGACY_ROUTE_ID)
+    };
     if let Some((first, second)) = conversation_id.split_once(['.', ':']) {
         if matches_vendor(second) {
             return Some(first);
         }
         return matches_vendor(first).then_some(second);
     }
-    conversation_id.strip_prefix(LEGACY_NAME)?.strip_prefix('-')
+    conversation_id
+        .strip_prefix(LEGACY_ROUTE_ID)?
+        .strip_prefix('-')
+}
+
+/// Return the native Antigravity CLI directory under the given home.
+pub fn cli_root(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli")
+}
+
+/// Return the brain directory under the CLI directory using a native separator.
+pub fn brain_root_from_cli(cli_dir: &Path) -> PathBuf {
+    cli_dir.join("brain")
 }
 
 /// Return the default brain directory with its legacy lexical spelling.
@@ -205,12 +289,24 @@ pub fn usage_compact_transcript_session_id<'a>(root: &Path, path: &'a Path) -> O
         .to_str()
 }
 
+/// Validate the raw conversation ID before using it as a control target.
+pub fn validate_conversation_id(conversation_id: &str) -> Result<(), String> {
+    if conversation_id.is_empty()
+        || conversation_id.contains(['/', '\\', '\0'])
+        || conversation_id.contains("..")
+        || conversation_id.trim() == "."
+    {
+        return Err(format!(
+            "antigravity conversation id `{conversation_id}` is not a single directory name"
+        ));
+    }
+    Ok(())
+}
+
 /// Build the compact transcript path from the raw conversation ID.
 pub fn compact_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
     // Keep the component-wise joins so the reported path uses native separators.
-    home.join(".gemini")
-        .join("antigravity-cli")
-        .join("brain")
+    brain_root_from_cli(&cli_root(home))
         .join(conversation_id)
         .join(".system_generated")
         .join("logs")
@@ -250,12 +346,25 @@ pub fn full_transcript_path(compact: &Path) -> PathBuf {
 
 /// Match either native CLI basename using exact case.
 pub fn is_cli_basename(basename: &str) -> bool {
-    matches!(basename, LEGACY_NAME | VENDOR_ID)
+    matches!(basename, AGY_BINARY | VENDOR_ID)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_conversation_id_preserves_control_target_grammar() {
+        for id in ["", ".", " . ", "..", "a..b", "a/b", "a\\b", "a\0b"] {
+            assert_eq!(
+                validate_conversation_id(id).unwrap_err(),
+                format!("antigravity conversation id `{id}` is not a single directory name")
+            );
+        }
+        for id in ["conv-1", "a.b", "résumé", " conv-1 ", " "] {
+            assert!(validate_conversation_id(id).is_ok(), "{id:?}");
+        }
+    }
 
     #[test]
     fn subagent_evidence_only_checks_the_first_nonblank_record() {

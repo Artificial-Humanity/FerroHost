@@ -7,6 +7,17 @@ const SESSION_ID_FIELD: &str = "session_id";
 const SOCKET_PATH_FIELD: &str = "socket_path";
 const KEY_PATH_FIELD: &str = "key_path";
 
+/// Fields accepted inside the tagged legacy route (aside from its kind).
+pub const LEGACY_TYPED_FIELDS: &[&str] = &[
+    SESSION_ID_FIELD,
+    LEGACY_PID_FIELD,
+    SOCKET_PATH_FIELD,
+    KEY_PATH_FIELD,
+];
+
+/// PID field accepted in flat legacy route rows.
+pub const LEGACY_PID_FIELD: &str = "pid";
+
 /// Text fields emitted by flat Agent Bus Claude rows, including unused migration fields.
 pub const LEGACY_TEXT_FIELDS: &[&str] = &[
     SESSION_ID_FIELD,
@@ -43,7 +54,10 @@ impl<'a> DirectRouteBinding<'a> {
     /// Project a historical flat row for recovery. Checked writers validate the original row.
     pub fn from_legacy(item: &'a Value) -> Option<Self> {
         // The historical reader casts a wide PID when recovering a route.
-        let pid = item.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let pid = item
+            .get(LEGACY_PID_FIELD)
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
         let session_id = item
             .get(SESSION_ID_FIELD)
             .and_then(Value::as_str)

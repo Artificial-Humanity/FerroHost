@@ -16,7 +16,7 @@ pub use catalog::CodexCatalogAdapter;
 pub use doctor::CodexVersionAdapter;
 pub use ferrohost_codex_terminal::{CODEX_BINARY, CODEX_BINARY_ENV_VAR};
 pub use hosted_launch::{
-    build_hosted_argv, prepare_hosted_launch, resolve_hosted_binary, validate_hosted_config,
-    validate_hosted_config_spec,
+    HostedCodexAdapter, build_hosted_argv, prepare_hosted_launch, resolve_hosted_binary,
+    validate_hosted_config, validate_hosted_config_spec,
 };
 pub use mcp::CodexMcpAdapter;

@@ -3,6 +3,7 @@
 mod catalog;
 mod doctor;
 mod mcp;
+mod roster;
 
 pub use catalog::{MUSE_BUILT_IN_EFFORTS, MuseCatalogAdapter, WITHHELD_TIERS};
 pub use doctor::MuseVersionAdapter;
@@ -11,3 +12,4 @@ pub use ferrohost_muse_terminal::{
     normalize_muse_reasoning_effort,
 };
 pub use mcp::MuseMcpAdapter;
+pub use roster::prune_muse_restore_roster;

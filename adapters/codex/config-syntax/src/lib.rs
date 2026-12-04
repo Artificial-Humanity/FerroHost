@@ -1,11 +1,23 @@
 //! Codex configuration paths, model defaults, approval policy, and project trust.
 //! Callers choose the inputs, resolve the project and read the configuration.
 
+mod overrides;
+
+pub use overrides::{
+    ConfigOverrideError, config_override_args, config_override_keys, parse_config_overrides,
+};
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub const HOME_ENV: &str = "CODEX_HOME";
 const CONFIG_HOME_DIR: &str = ".codex";
+
+/// Codex's configuration file name within its configuration directory.
+pub const CONFIG_FILE_NAME: &str = "config.toml";
+
+/// Codex's default skill directory relative to the user's home.
+pub const HOME_SKILLS_DIR: &str = ".codex/skills";
 
 /// Codex's configuration directory under a caller-selected home.
 pub fn default_config_home(home: &Path) -> PathBuf {
@@ -41,7 +53,7 @@ pub fn launch_config_home(
 }
 
 pub fn config_path(config_home: &Path) -> PathBuf {
-    config_home.join("config.toml")
+    config_home.join(CONFIG_FILE_NAME)
 }
 
 /// Returns the default Codex configuration path under a caller-selected home.

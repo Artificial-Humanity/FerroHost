@@ -37,6 +37,15 @@ pub enum ScreenActivityEvidence {
     ComposerUnlocated,
 }
 
+/// Native layout of the terminal's input area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposerGeometry {
+    /// Horizontal rules frame the input area.
+    RuleDelimited,
+    /// A prompt marker starts the input area above the footer.
+    PromptBeforeFooter,
+}
+
 /// Vendor interpretation of terminal screen text.
 pub trait Screen: Adapter {
     /// Interactive startup prompts to poll and answer right after spawning.

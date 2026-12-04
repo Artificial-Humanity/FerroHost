@@ -1,4 +1,5 @@
 //! Opt-in messages, bounded reliable framing, and rendered PTY snapshots.
+use std::borrow::Borrow;
 use std::fmt;
 
 use base64::Engine;
@@ -24,6 +25,8 @@ pub const PTY_RETENTION_FEATURE: u64 = 32;
 pub const HOSTED_EXIT_EVIDENCE_FEATURE: u64 = 64;
 /// Opt-in rendered capture with a cursor-row dim suffix from the same projection.
 pub const RENDERED_CURSOR_STYLE_FEATURE: u64 = 128;
+/// Opt-in, read-only check for a running, writable, owned stream.
+pub const WRITABLE_SESSION_OWNER_FEATURE: u64 = 256;
 pub const MAX_HOSTED_EXIT_TAIL_BYTES: usize = 4 * 1024;
 pub const MAX_HOSTED_EXIT_TAIL_LINES: usize = 40;
 // The tail may double under JSON escaping. The validated StreamId, integers
@@ -464,6 +467,11 @@ pub enum ExtensionRequest {
         #[serde(deserialize_with = "bounded_hosted_owner")]
         hosted_id: String,
     },
+    CheckWritableSessionOwner {
+        stream: StreamId,
+        #[serde(deserialize_with = "bounded_hosted_owner")]
+        hosted_id: String,
+    },
     HostedExitEvidence {
         stream: StreamId,
         #[serde(deserialize_with = "bounded_hosted_owner")]
@@ -537,6 +545,7 @@ impl ExtensionRequest {
     pub fn validate(&self) -> Result<(), HostError> {
         match self {
             Self::CheckSessionOwner { hosted_id, .. }
+            | Self::CheckWritableSessionOwner { hosted_id, .. }
             | Self::HostedExitEvidence { hosted_id, .. }
                 if hosted_id.len() > MAX_HOSTED_OWNER_BYTES =>
             {
@@ -618,6 +627,20 @@ pub struct SessionSummary {
     pub acked: u64,
     pub latest: u64,
     pub input: InputState,
+}
+
+impl SessionSummary {
+    /// Select the entry for the exact logical session with the highest numeric stream epoch.
+    /// Host instance and child state do not affect selection. The last entry wins an epoch tie.
+    pub fn latest_for_session<T: Borrow<Self>>(
+        sessions: impl IntoIterator<Item = T>,
+        session: &SessionId,
+    ) -> Option<T> {
+        sessions
+            .into_iter()
+            .filter(|summary| &summary.borrow().stream.session == session)
+            .max_by_key(|summary| summary.borrow().stream.epoch.0)
+    }
 }
 
 fn bounded_sessions<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<SessionSummary>, D::Error> {
@@ -1126,6 +1149,49 @@ impl ReliableReassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latest_for_session_selects_the_last_highest_epoch_from_owned_or_borrowed_inventory() {
+        let wanted = SessionId::new("Ada").unwrap();
+        let other = SessionId::new("ada").unwrap();
+        let summary = |session: &SessionId, epoch, host| SessionSummary {
+            stream: StreamId {
+                host: HostInstance::new([host; 16]),
+                session: session.clone(),
+                epoch: SessionEpoch(epoch),
+            },
+            mode: SessionMode::ReliablePipe,
+            state: ChildState::Running(crate::ChildRecord {
+                session: session.clone(),
+                session_epoch: SessionEpoch(epoch),
+                kind: SpawnKind::Pipe,
+                pid: 123,
+                input: InputState::Writable,
+                started_at_ms: 1_000,
+                exit: None,
+                consumer_stalled: false,
+            }),
+            acked: 0,
+            latest: 0,
+            input: InputState::Writable,
+        };
+        let tied_last = summary(&wanted, 10, 2);
+        let inventory = vec![
+            summary(&wanted, 10, 1),
+            summary(&other, u64::MAX, 1),
+            tied_last.clone(),
+            summary(&wanted, 9, 2),
+        ];
+        let borrowed = SessionSummary::latest_for_session(inventory.as_slice(), &wanted).unwrap();
+        assert!(std::ptr::eq(borrowed, &inventory[2]));
+        let missing = SessionId::new("missing").unwrap();
+        assert!(SessionSummary::latest_for_session(inventory.as_slice(), &missing).is_none());
+        assert_eq!(
+            SessionSummary::latest_for_session(inventory, &wanted),
+            Some(tied_last)
+        );
+    }
+
     fn hosted_exit_frame(tail: &str) -> crate::Frame {
         crate::Frame {
             kind: crate::FrameKind::Response,
@@ -1193,10 +1259,13 @@ mod tests {
     #[test]
     fn owner_query_bounds_id_before_retaining_it() {
         let stream = serde_json::json!({"host": "01010101010101010101010101010101", "session": "Ada.claude", "epoch": 1});
-        for len in [128, 129] {
-            let request = serde_json::json!({"op": "check_session_owner", "stream": stream, "hosted_id": "x".repeat(len)});
-            let result = serde_json::from_value::<ExtensionRequest>(request);
-            assert_eq!(result.is_ok(), len == 128, "{result:?}");
+        for op in ["check_session_owner", "check_writable_session_owner"] {
+            for len in [128, 129] {
+                let request =
+                    serde_json::json!({"op": op, "stream": stream, "hosted_id": "x".repeat(len)});
+                let result = serde_json::from_value::<ExtensionRequest>(request);
+                assert_eq!(result.is_ok(), len == 128, "{result:?}");
+            }
         }
     }
 

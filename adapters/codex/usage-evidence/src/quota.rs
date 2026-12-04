@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use super::token_count_payload;
 
-/// Decoded native window fields. The consumer decides defaults and expiration.
+/// A window from Codex rate-limit evidence.
 #[derive(Debug, PartialEq)]
 pub struct QuotaWindowEvidence {
     pub used_percent: f64,
@@ -77,6 +77,71 @@ fn window(value: &Value) -> Option<QuotaWindowEvidence> {
     })
 }
 
+/// The latest usable Codex rollout quota after applying native window defaults and resets.
+#[derive(Debug, PartialEq)]
+pub struct RolloutQuota {
+    pub tier: Option<String>,
+    pub primary: Option<QuotaWindowEvidence>,
+    pub secondary: Option<QuotaWindowEvidence>,
+    pub exhausted_reason: Option<String>,
+    pub observed_at_ms: Option<u64>,
+}
+
+/// Interpret each rate-limit record in rollout order and retain the last usable one.
+/// The caller supplies the observation time and its parser for native row timestamps.
+pub fn latest_rollout_quota(
+    raw: &str,
+    now_ms: u64,
+    mut timestamp_ms: impl FnMut(&Value) -> Option<u64>,
+) -> Option<RolloutQuota> {
+    let with_default_minutes = |mut window: QuotaWindowEvidence, minutes| {
+        window.window_minutes.get_or_insert(minutes);
+        window
+    };
+    let expired =
+        |window: &QuotaWindowEvidence| window.resets_at_ms.is_some_and(|reset| reset <= now_ms);
+    let mut latest = None;
+    for record in quota_records(raw) {
+        let observed_at_ms = record.timestamp.as_ref().and_then(&mut timestamp_ms);
+        let tier = record.tier;
+        let mut exhausted_reason = record.exhausted_reason;
+        let mut primary = record.primary.map(|w| with_default_minutes(w, 300));
+        let mut secondary = record.secondary.map(|w| with_default_minutes(w, 10_080));
+        if secondary.is_none()
+            && primary
+                .as_ref()
+                .and_then(|w| w.window_minutes)
+                .is_some_and(|minutes| minutes >= 1440)
+        {
+            secondary = primary.take();
+        }
+        let any_expired =
+            primary.as_ref().is_some_and(expired) || secondary.as_ref().is_some_and(expired);
+        let primary = primary.filter(|w| !expired(w));
+        let secondary = secondary.filter(|w| !expired(w));
+        if any_expired
+            && !primary
+                .iter()
+                .chain(&secondary)
+                .any(|w| w.used_percent >= 100.0)
+        {
+            exhausted_reason = None;
+        }
+        if tier.is_none() && exhausted_reason.is_none() && primary.is_none() && secondary.is_none()
+        {
+            continue;
+        }
+        latest = Some(RolloutQuota {
+            tier,
+            primary,
+            secondary,
+            exhausted_reason,
+            observed_at_ms,
+        });
+    }
+    latest
+}
+
 /// Extract the display plan from a Codex auth document's unverified token payload.
 pub fn account_plan_from_auth(bytes: &[u8]) -> Option<String> {
     let auth: Value = serde_json::from_slice(bytes).ok()?;
@@ -123,6 +188,122 @@ pub fn normalize_codex_plan(plan: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn rollout_row(limits: Value, timestamp: Value) -> String {
+        json!({
+            "type": "event_msg",
+            "timestamp": timestamp,
+            "payload": {"type": "token_count", "rate_limits": limits}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn latest_quota_partitions_windows_before_expiring_them() {
+        let cases = [
+            (
+                "short primary stays primary",
+                json!({"primary": {"used_percent": 41, "window_minutes": 1439}}),
+                Some((41.0, Some(1439), None)),
+                None,
+                None,
+            ),
+            (
+                "daily primary moves to the empty secondary",
+                json!({"primary": {"used_percent": 41, "window_minutes": 1440}}),
+                None,
+                Some((41.0, Some(1440), None)),
+                None,
+            ),
+            (
+                "even an expired secondary prevents repartition",
+                json!({
+                    "primary": {"used_percent": 41, "window_minutes": 1440},
+                    "secondary": {"used_percent": 100, "resets_at": 2},
+                    "rate_limit_reached_type": "secondary"
+                }),
+                Some((41.0, Some(1440), None)),
+                None,
+                None,
+            ),
+            (
+                "at reset, the expired primary no longer supports an exhaustion reason",
+                json!({
+                    "primary": {"used_percent": 100, "resets_at": 2},
+                    "secondary": {"used_percent": 99.9, "resets_at": 3},
+                    "rate_limit_reached_type": "primary"
+                }),
+                None,
+                Some((99.9, Some(10_080), Some(3000))),
+                None,
+            ),
+            (
+                "a sibling at exactly 100 percent still supports the original exhaustion reason",
+                json!({
+                    "primary": {"used_percent": 100, "resets_at": 2},
+                    "secondary": {"used_percent": 100},
+                    "rate_limit_reached_type": "primary"
+                }),
+                None,
+                Some((100.0, Some(10_080), None)),
+                Some("primary"),
+            ),
+            (
+                "windows without a reset stay live with defaults",
+                json!({
+                    "primary": {"used_percent": 44},
+                    "secondary": {"used_percent": 55},
+                    "rate_limit_reached_type": "secondary"
+                }),
+                Some((44.0, Some(300), None)),
+                Some((55.0, Some(10_080), None)),
+                Some("secondary"),
+            ),
+        ];
+        let values = |w: QuotaWindowEvidence| (w.used_percent, w.window_minutes, w.resets_at_ms);
+        for (name, limits, primary, secondary, reason) in cases {
+            let raw = rollout_row(limits, json!(42));
+            let quota = latest_rollout_quota(&raw, 2000, Value::as_u64).expect(name);
+            assert_eq!(quota.primary.map(values), primary, "{name}");
+            assert_eq!(quota.secondary.map(values), secondary, "{name}");
+            assert_eq!(quota.exhausted_reason.as_deref(), reason, "{name}");
+            assert_eq!(quota.observed_at_ms, Some(42), "{name}");
+        }
+    }
+
+    #[test]
+    fn latest_quota_interprets_timestamps_in_file_order_even_for_discarded_records() {
+        let rows = [
+            rollout_row(json!({"primary": {"used_percent": 33}}), json!(99)),
+            r#"{"type":"other","timestamp":88,"payload":{"type":"token_count","rate_limits":{}}}"#
+                .to_owned(),
+            rollout_row(json!({"plan_type": "prolite"}), json!(21)),
+            rollout_row(
+                json!({
+                    "primary": {"used_percent": 100, "resets_at": 2},
+                    "rate_limit_reached_type": "primary"
+                }),
+                Value::Null,
+            ),
+            r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{}}}"#.to_owned(),
+        ];
+        let mut timestamps = Vec::new();
+        let quota = latest_rollout_quota(&rows.join("\n"), 2000, |timestamp| {
+            timestamps.push(timestamp.clone());
+            timestamp.as_u64()
+        });
+        assert_eq!(timestamps, [json!(99), json!(21), Value::Null]);
+        assert_eq!(
+            quota,
+            Some(RolloutQuota {
+                tier: Some("pro".into()),
+                primary: None,
+                secondary: None,
+                exhausted_reason: None,
+                observed_at_ms: Some(21),
+            })
+        );
+    }
 
     #[test]
     fn quota_records_require_literal_prefilters_and_exact_event_and_object_gates() {

@@ -5,6 +5,9 @@
 //! used for the proof is taken before `pre_proof`, so a rotation in that hook
 //! is a different token on the daemon.
 
+mod preflight;
+pub use preflight::resolve_terminal_executable;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -104,6 +107,10 @@ impl std::fmt::Debug for AsyncHostClient {
             .field("minor", &self.minor)
             .finish()
     }
+}
+
+fn pty_spawn_unsupported(error: &HostError) -> bool {
+    matches!(error, HostError::Unsupported { .. }) || error.to_string().contains("Unsupported")
 }
 
 // Optional guard installed before wire test processes start. Production and other test
@@ -246,23 +253,21 @@ impl AsyncHostClient {
         crate::supports_message(self.minor, name)
     }
 
+    fn next_request_id(&self) -> Result<crate::RequestId, HostError> {
+        self.correlator
+            .last
+            .checked_add(1)
+            .map(crate::RequestId)
+            .ok_or_else(|| HostError::Protocol("request id exhausted".into()))
+    }
+
     /// Explicit minor-one operation. Refusal never triggers a legacy fallback.
     pub async fn extension_request(
         &mut self,
         request: crate::ExtensionRequest,
     ) -> Result<crate::ExtensionResponse, HostError> {
-        let id = self
-            .correlator
-            .last
-            .checked_add(1)
-            .ok_or_else(|| HostError::Protocol("request id exhausted".into()))?;
-        match self
-            .request(HostRequest::Extended {
-                id: crate::RequestId(id),
-                request,
-            })
-            .await?
-        {
+        let id = self.next_request_id()?;
+        match self.request(HostRequest::Extended { id, request }).await? {
             HostResponse::Extended { response, .. } => Ok(response),
             _ => Err(HostError::Protocol("extension response required".into())),
         }
@@ -390,6 +395,11 @@ impl AsyncHostClient {
         Ok(response)
     }
 
+    /// Probe current session ownership support without consulting or filling the capability cache.
+    pub async fn supports_session_owner(&mut self) -> Result<bool, HostError> {
+        Ok(self.probe_extension_features().await? & crate::SESSION_OWNER_FEATURE != 0)
+    }
+
     /// False for missing/mismatched ownership or an older host without this capability.
     /// The caller must use the same stream for the subsequent controller claim and mutation.
     pub async fn check_session_owner(
@@ -406,6 +416,34 @@ impl AsyncHostClient {
         }
         match self
             .extension_request(crate::ExtensionRequest::CheckSessionOwner {
+                stream,
+                hosted_id: hosted_id.to_owned(),
+            })
+            .await?
+        {
+            crate::ExtensionResponse::SessionOwner { matches } => Ok(matches),
+            _ => Err(HostError::Protocol(
+                "session owner response required".into(),
+            )),
+        }
+    }
+
+    /// Check one current stream without maintenance, a controller claim or an input operation.
+    pub async fn check_writable_session_owner(
+        &mut self,
+        stream: crate::StreamId,
+        hosted_id: &str,
+    ) -> Result<bool, HostError> {
+        if hosted_id.is_empty() || hosted_id.len() > crate::MAX_HOSTED_OWNER_BYTES {
+            return Ok(false);
+        }
+        if self.extension_features().await? & crate::WRITABLE_SESSION_OWNER_FEATURE == 0 {
+            return Err(HostError::Unsupported {
+                subject: "writable session ownership",
+            });
+        }
+        match self
+            .extension_request(crate::ExtensionRequest::CheckWritableSessionOwner {
                 stream,
                 hosted_id: hosted_id.to_owned(),
             })
@@ -548,6 +586,17 @@ impl AsyncHostClient {
         }
     }
 
+    /// Request the legacy child inventory. None means an unexpected correlated response.
+    pub async fn list_legacy_children(
+        &mut self,
+    ) -> Result<Option<Vec<crate::HostedChild>>, HostError> {
+        let id = self.next_request_id()?;
+        match self.request(HostRequest::List { id }).await? {
+            HostResponse::Listed { children, .. } => Ok(Some(children)),
+            _ => Ok(None),
+        }
+    }
+
     pub async fn list_sessions(&mut self) -> Result<Vec<crate::SessionSummary>, HostError> {
         match self
             .diagnosed_extension_request(crate::ExtensionRequest::ListSessions)
@@ -597,6 +646,28 @@ impl AsyncHostClient {
                 "spawn_pty_session refused: {other:?}"
             ))),
         }
+    }
+
+    /// Use a native PTY when preferred, with the reliable-pipe PTY encoding for
+    /// older hosts. The input kind is set for each request.
+    pub async fn spawn_terminal_session(
+        &mut self,
+        mut spec: crate::SpawnSpec,
+        prefer_pty: bool,
+    ) -> Result<(crate::StreamId, crate::ChildState), HostError> {
+        if prefer_pty {
+            spec.kind = crate::SpawnKind::Pty;
+            match self.spawn_pty_session(spec.clone(), None).await {
+                Ok(session) => return Ok(session),
+                Err(error) if pty_spawn_unsupported(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        const LEGACY_PTY_ENV: &str = "FL_HOST_PTY";
+        spec.kind = crate::SpawnKind::Pipe;
+        spec.env_allow.insert(LEGACY_PTY_ENV.into());
+        spec.env.insert(LEGACY_PTY_ENV.into(), "1".into());
+        self.spawn_reliable_session(spec).await
     }
 
     pub async fn send_line(
@@ -682,13 +753,18 @@ impl AsyncHostClient {
         if let Some(features) = self.extension_features {
             return Ok(features);
         }
+        let features = self.probe_extension_features().await?;
+        self.extension_features = Some(features);
+        Ok(features)
+    }
+
+    async fn probe_extension_features(&mut self) -> Result<u64, HostError> {
         let crate::ExtensionResponse::Capabilities { features, .. } = self
             .extension_request(crate::ExtensionRequest::Capabilities)
             .await?
         else {
             return Err(HostError::Protocol("capabilities response required".into()));
         };
-        self.extension_features = Some(features);
         Ok(features)
     }
 
@@ -916,6 +992,10 @@ impl BlockingHostClient {
         self.runtime.block_on(self.inner.pty_retention_status())
     }
 
+    pub fn supports_session_owner(&mut self) -> Result<bool, HostError> {
+        self.runtime.block_on(self.inner.supports_session_owner())
+    }
+
     pub fn check_session_owner(
         &mut self,
         stream: crate::StreamId,
@@ -932,6 +1012,10 @@ impl BlockingHostClient {
     ) -> Result<crate::HostedExitEvidenceStatus, HostError> {
         self.runtime
             .block_on(self.inner.hosted_exit_evidence(stream, hosted_id))
+    }
+
+    pub fn list_legacy_children(&mut self) -> Result<Option<Vec<crate::HostedChild>>, HostError> {
+        self.runtime.block_on(self.inner.list_legacy_children())
     }
 
     pub fn list_sessions(&mut self) -> Result<Vec<crate::SessionSummary>, HostError> {
@@ -953,6 +1037,15 @@ impl BlockingHostClient {
     ) -> Result<(crate::StreamId, crate::ChildState), HostError> {
         self.runtime
             .block_on(self.inner.spawn_pty_session(spec, pty))
+    }
+
+    pub fn spawn_terminal_session(
+        &mut self,
+        spec: crate::SpawnSpec,
+        prefer_pty: bool,
+    ) -> Result<(crate::StreamId, crate::ChildState), HostError> {
+        self.runtime
+            .block_on(self.inner.spawn_terminal_session(spec, prefer_pty))
     }
 
     pub fn claim_controller(
@@ -1026,6 +1119,22 @@ impl BlockingHostClient {
     ) -> Result<u64, HostError> {
         self.runtime
             .block_on(self.inner.resize_session(stream, lease, cols, rows))
+    }
+
+    /// Capture the selected PTY's rendered screen when available.
+    /// If there is no PTY stream or rendering fails, return raw output with the caller's byte cap.
+    pub fn capture_rendered_or_raw(
+        &mut self,
+        pty_stream: Option<crate::StreamId>,
+        session: crate::SessionId,
+        max_bytes: u32,
+    ) -> Result<String, HostError> {
+        if let Some(stream) = pty_stream
+            && let Ok(screen) = self.capture_rendered(stream)
+        {
+            return Ok(screen.contents);
+        }
+        self.capture_output(session, max_bytes)
     }
 
     pub fn capture_output(
@@ -1240,7 +1349,7 @@ mod tests {
     use super::*;
     use crate::frame::{Frame, FrameKind, line_fragment, write_frame};
     use crate::types::{ChildExit, ControlEvent, HostEvent, SessionEpoch, SessionId};
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn write_one(bytes: &mut Vec<u8>, frame: &Frame) {
         write_frame(bytes, frame).unwrap();
@@ -1275,6 +1384,328 @@ mod tests {
         let (mut events, server) = memory_stream();
         events.client.mode = SessionMode::Rpc;
         (events.client, server)
+    }
+
+    #[test]
+    fn blocking_capture_falls_back_only_when_rendering_is_missing_or_refused() {
+        use crate::{ExtensionRefusal, ExtensionRequest, ExtensionResponse, StreamId};
+
+        let (mut inner, mut server) = memory_rpc();
+        inner.minor = 1;
+        inner.extension_features = Some(crate::RENDERED_PTY_FEATURE);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut client = BlockingHostClient { inner, runtime };
+
+        let session = SessionId::new("capture").unwrap();
+        let stream = StreamId {
+            host: crate::HostInstance::new([0; 16]),
+            session: session.clone(),
+            epoch: SessionEpoch(2),
+        };
+        let rendered_request = ExtensionRequest::CaptureRendered {
+            stream: stream.clone(),
+        };
+        let empty_screen = crate::RenderedScreen {
+            schema: 1,
+            stream: stream.clone(),
+            contents: String::new(),
+            cursor_row: 0,
+            cursor_col: 0,
+            rows: 24,
+            cols: 80,
+            generation: 1,
+            output_seq: 0,
+            output_bytes: 0,
+        };
+        let exchanges = [
+            (
+                rendered_request.clone(),
+                ExtensionResponse::RenderedCapture {
+                    screen: empty_screen,
+                },
+            ),
+            (
+                rendered_request,
+                ExtensionResponse::Refused {
+                    code: ExtensionRefusal::ProjectionUnavailable,
+                },
+            ),
+            (
+                ExtensionRequest::CaptureOutput {
+                    session: session.clone(),
+                    max_bytes: 19,
+                },
+                ExtensionResponse::CapturedOutput {
+                    text: "fallback".into(),
+                },
+            ),
+            (
+                ExtensionRequest::CaptureOutput {
+                    session: session.clone(),
+                    max_bytes: 23,
+                },
+                ExtensionResponse::Refused {
+                    code: ExtensionRefusal::WrongMode,
+                },
+            ),
+        ];
+        let daemon = client.runtime.spawn(async move {
+            for (expected, response) in exchanges {
+                let HostRequest::Extended { id, request } =
+                    read_terminal_request(&mut server).await
+                else {
+                    panic!("extended capture request required");
+                };
+                assert_eq!(request, expected);
+                terminal_reply(&mut server, HostResponse::Extended { id, response }).await;
+            }
+        });
+
+        assert_eq!(
+            client
+                .capture_rendered_or_raw(Some(stream.clone()), session.clone(), 7)
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            client
+                .capture_rendered_or_raw(Some(stream), session.clone(), 19)
+                .unwrap(),
+            "fallback"
+        );
+        assert!(matches!(
+            client.capture_rendered_or_raw(None, session, 23),
+            Err(HostError::Protocol(detail)) if detail == "capture_output refused: Refused { code: WrongMode }"
+        ));
+        client.runtime.block_on(daemon).unwrap();
+    }
+
+    async fn read_terminal_request(server: &mut tokio::io::DuplexStream) -> HostRequest {
+        let frame = auth::read_frame_async(server, Instant::now() + Duration::from_secs(2), false)
+            .await
+            .unwrap();
+        crate::decode_request_for_minor(1, &frame).unwrap()
+    }
+
+    async fn terminal_reply(server: &mut tokio::io::DuplexStream, response: HostResponse) {
+        send(
+            server,
+            &crate::encode_response_for_minor(1, &response).unwrap(),
+        )
+        .await;
+    }
+
+    async fn terminal_list_sentinel(server: &mut tokio::io::DuplexStream, id: crate::RequestId) {
+        assert_eq!(
+            read_terminal_request(server).await,
+            HostRequest::List { id }
+        );
+        terminal_reply(
+            server,
+            HostResponse::Listed {
+                id,
+                children: vec![],
+            },
+        )
+        .await;
+    }
+
+    fn terminal_spec() -> crate::SpawnSpec {
+        crate::SpawnSpec {
+            session: SessionId::new("terminal").unwrap(),
+            kind: crate::SpawnKind::Pipe,
+            argv: vec!["vendor".into(), "hello world".into()],
+            cwd: "agent workspace".into(),
+            env: [("TERM".into(), "dumb".into())].into(),
+            env_allow: ["TERM".into(), "LANG".into()].into(),
+        }
+    }
+
+    #[test]
+    fn terminal_fallback_preserves_typed_and_case_sensitive_legacy_errors() {
+        assert!(pty_spawn_unsupported(&HostError::Unsupported {
+            subject: "pty",
+        }));
+        assert!(pty_spawn_unsupported(&HostError::Protocol(
+            "spawn_pty_session refused: Refused { code: UnsupportedSchema }".into(),
+        )));
+        assert!(!pty_spawn_unsupported(&HostError::Protocol(
+            "unsupported".into(),
+        )));
+        assert!(!pty_spawn_unsupported(&HostError::Auth));
+    }
+
+    #[tokio::test]
+    async fn terminal_spawn_preserves_the_wire_sequence_and_specs() {
+        use crate::{ExtensionRefusal as F, ExtensionResponse as S, SessionMode as M, SpawnKind};
+
+        let cases: [(bool, Option<F>, &[M]); 4] = [
+            (true, None, &[M::Pty]),
+            (true, Some(F::Unsupported), &[M::Pty, M::ReliablePipe]),
+            (true, Some(F::UnsupportedSchema), &[M::Pty, M::ReliablePipe]),
+            (false, None, &[M::ReliablePipe]),
+        ];
+        for (prefer_pty, pty_refusal, modes) in cases {
+            let (mut client, mut server) = memory_rpc();
+            client.minor = 1;
+            let mut spec = terminal_spec();
+            if prefer_pty {
+                spec.env.insert("FL_HOST_PTY".into(), "old".into());
+                spec.env_allow.insert("FL_HOST_PTY".into());
+            }
+            let stream = crate::StreamId {
+                host: crate::HostInstance::new([5; 16]),
+                session: spec.session.clone(),
+                epoch: SessionEpoch(8),
+            };
+            let child = crate::ChildState::Running(crate::ChildRecord {
+                session: stream.session.clone(),
+                session_epoch: stream.epoch,
+                kind: if modes.last() == Some(&M::Pty) {
+                    SpawnKind::Pty
+                } else {
+                    SpawnKind::Pipe
+                },
+                pid: 123,
+                input: crate::InputState::Writable,
+                started_at_ms: 100,
+                exit: None,
+                consumer_stalled: false,
+            });
+            let caller = async {
+                assert_eq!(
+                    client
+                        .spawn_terminal_session(spec.clone(), prefer_pty)
+                        .await
+                        .unwrap(),
+                    (stream.clone(), child.clone()),
+                );
+                assert_eq!(client.list_legacy_children().await.unwrap(), Some(vec![]));
+            };
+            let daemon = async {
+                for (index, mode) in modes.iter().copied().enumerate() {
+                    let mut expected = spec.clone();
+                    if mode == M::Pty {
+                        expected.kind = SpawnKind::Pty;
+                    } else {
+                        expected.env.insert("FL_HOST_PTY".into(), "1".into());
+                        expected.env_allow.insert("FL_HOST_PTY".into());
+                    }
+                    let id = crate::RequestId(index as u64 + 1);
+                    assert_eq!(
+                        read_terminal_request(&mut server).await,
+                        HostRequest::Extended {
+                            id,
+                            request: crate::ExtensionRequest::SpawnSession {
+                                spec: expected,
+                                mode,
+                                pty: None,
+                            },
+                        },
+                    );
+                    let response = match (mode, pty_refusal) {
+                        (M::Pty, Some(code)) => S::Refused { code },
+                        _ => S::Session {
+                            stream: stream.clone(),
+                            state: child.clone(),
+                        },
+                    };
+                    terminal_reply(&mut server, HostResponse::Extended { id, response }).await;
+                }
+                terminal_list_sentinel(&mut server, crate::RequestId(modes.len() as u64 + 1)).await;
+            };
+            tokio::join!(caller, daemon);
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_spawn_keeps_resource_limit_diagnostics_without_retrying() {
+        use crate::{ExtensionRequest as R, ExtensionResponse as S, SessionMode as M};
+
+        let (mut client, mut server) = memory_rpc();
+        client.minor = 1;
+        let caller = async {
+            let error = client
+                .spawn_terminal_session(terminal_spec(), true)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, HostError::Protocol(message)
+                if message.contains("PTY operation refused (ResourceLimit)")
+                    && message.contains("usage/limit unavailable on this host")));
+            assert_eq!(client.list_legacy_children().await.unwrap(), Some(vec![]));
+        };
+        let daemon = async {
+            let host = crate::HostInstance::new([6; 16]);
+            let mut spec = terminal_spec();
+            spec.kind = crate::SpawnKind::Pty;
+            for (index, (request, response)) in [
+                (
+                    R::SpawnSession {
+                        spec,
+                        mode: M::Pty,
+                        pty: None,
+                    },
+                    S::Refused {
+                        code: crate::ExtensionRefusal::ResourceLimit,
+                    },
+                ),
+                (
+                    R::Capabilities,
+                    S::Capabilities {
+                        host,
+                        features: 0,
+                        limits: Default::default(),
+                    },
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = crate::RequestId(index as u64 + 1);
+                assert_eq!(
+                    read_terminal_request(&mut server).await,
+                    HostRequest::Extended { id, request }
+                );
+                terminal_reply(&mut server, HostResponse::Extended { id, response }).await;
+            }
+            terminal_list_sentinel(&mut server, crate::RequestId(3)).await;
+        };
+        tokio::join!(caller, daemon);
+    }
+
+    #[tokio::test]
+    async fn terminal_spawn_does_not_retry_after_losing_the_response() {
+        let (mut client, mut server) = memory_rpc();
+        client.minor = 1;
+        let caller = async move {
+            let error = client
+                .spawn_terminal_session(terminal_spec(), true)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, HostError::Io(_)));
+        };
+        let daemon = async {
+            let mut spec = terminal_spec();
+            spec.kind = crate::SpawnKind::Pty;
+            assert_eq!(
+                read_terminal_request(&mut server).await,
+                HostRequest::Extended {
+                    id: crate::RequestId(1),
+                    request: crate::ExtensionRequest::SpawnSession {
+                        spec,
+                        mode: crate::SessionMode::Pty,
+                        pty: None,
+                    },
+                },
+            );
+            server.shutdown().await.unwrap();
+            let mut byte = [0];
+            assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+        };
+        tokio::join!(caller, daemon);
     }
 
     #[tokio::test]
@@ -1407,26 +1838,37 @@ mod tests {
                 epoch: crate::SessionEpoch(1),
             };
             let caller = async {
+                let owner = client.supports_session_owner().await;
+                if minor == 0 {
+                    assert!(owner.is_err());
+                } else {
+                    assert!(owner.unwrap());
+                }
                 assert!(matches!(
                     client.capture_rendered(stream.clone()).await,
                     Err(HostError::Unsupported { .. })
                 ));
                 assert!(matches!(
                     client
-                        .resize_session(stream, crate::ControllerLease(1), 80, 24)
+                        .resize_session(stream.clone(), crate::ControllerLease(1), 80, 24)
                         .await,
                     Err(HostError::Unsupported { .. })
                 ));
+                assert!(matches!(
+                    client
+                        .check_writable_session_owner(stream, "claude:old",)
+                        .await,
+                    Err(HostError::Unsupported { .. })
+                ));
+                if minor == 1 {
+                    assert!(client.supports_session_owner().await.unwrap());
+                }
                 // A following legacy request is a deterministic sentinel. Unknown
                 // requests cannot be silently left unread in the mock socket.
-                let id = if minor == 0 { 1 } else { 2 };
-                assert!(matches!(
-                    client.request(list(id)).await.unwrap(),
-                    HostResponse::Listed { .. }
-                ));
+                assert_eq!(client.list_legacy_children().await.unwrap(), Some(vec![]));
             };
             let daemon = async {
-                for index in 0..if minor == 0 { 1 } else { 2 } {
+                for index in 0..if minor == 0 { 1 } else { 4 } {
                     let frame = auth::read_frame_async(
                         &mut server,
                         Instant::now() + Duration::from_secs(2),
@@ -1435,7 +1877,7 @@ mod tests {
                     .await
                     .unwrap();
                     let request = crate::decode_request_for_minor(minor, &frame).unwrap();
-                    let response = if minor == 1 && index == 0 {
+                    let response = if minor == 1 && index < 3 {
                         let HostRequest::Extended {
                             id,
                             request: crate::ExtensionRequest::Capabilities,
@@ -1443,11 +1885,21 @@ mod tests {
                         else {
                             panic!("unknown request reached old daemon: {request:?}")
                         };
+                        // An ownership probe neither seeds nor reuses the cache
+                        // used by the rendered operations between these probes.
+                        let features = match index {
+                            1 => {
+                                crate::RELIABLE_FEATURE
+                                    | crate::PTY_FEATURE
+                                    | crate::SESSION_OWNER_FEATURE
+                            }
+                            _ => crate::SESSION_OWNER_FEATURE | crate::RENDERED_PTY_FEATURE,
+                        };
                         HostResponse::Extended {
                             id,
                             response: crate::ExtensionResponse::Capabilities {
                                 host: crate::HostInstance::new([0; 16]),
-                                features: crate::RELIABLE_FEATURE | crate::PTY_FEATURE,
+                                features,
                                 limits: crate::ExtensionLimits::default(),
                             },
                         }
@@ -1455,6 +1907,7 @@ mod tests {
                         let HostRequest::List { id } = request else {
                             panic!("unknown request reached old daemon: {request:?}")
                         };
+                        assert_eq!(id, crate::RequestId(if minor == 0 { 1 } else { 4 }));
                         HostResponse::Listed {
                             id,
                             children: vec![],

@@ -1,5 +1,7 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
+use ferrohost_contracts::ModelContextLookup;
 use serde_json::Value;
 
 use crate::{reported_model, trimmed_nonblank};
@@ -44,6 +46,21 @@ pub struct ContextObservation {
     pub reported_max: Option<u64>,
 }
 
+/// Read sidecars for an exact native chat history path and resolve its context fields.
+/// Read signals, summary, and usage in order, with each file independently optional.
+pub fn read_context_observation(transcript: &Path) -> Option<ContextObservation> {
+    let paths = context_sidecar_paths(transcript)?;
+    let read_sidecar = |path: PathBuf| {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    };
+    let signals = read_sidecar(paths.signals);
+    let summary = read_sidecar(paths.summary);
+    let usage = read_sidecar(paths.usage);
+    context_observation(signals.as_ref(), summary.as_ref(), usage.as_ref())
+}
+
 /// Resolve fields from the native sidecars. A report needs a positive used-token count.
 pub fn context_observation(
     signals: Option<&Value>,
@@ -70,9 +87,85 @@ fn positive_tokens(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64).filter(|&n| n > 0)
 }
 
+/// Validate a default without a model. Its offered sizes are checked at launch.
+pub fn validate_default_context_window(tokens: u64) -> Result<(), String> {
+    if tokens == 0 {
+        return Err("grok's context window must be a positive number of tokens".to_string());
+    }
+    Ok(())
+}
+
+/// Check an exact model id against its own window and the sizes on offer.
+///
+/// The caller validates that `tokens` is positive and supplies its catalog lookup,
+/// including any read limits. An unnamed model refuses before consulting the catalog.
+pub fn validate_context_window(
+    model: Option<&str>,
+    tokens: u64,
+    lookup: impl FnOnce(&str) -> ModelContextLookup,
+) -> Result<(), String> {
+    let Some(model) = model else {
+        return Err(
+            "the offered sizes for grok's default model are not available: name a model"
+                .to_string(),
+        );
+    };
+    let unavailable = || format!("the offered sizes for {model} are not available");
+    let (window, mut offered) = match lookup(model) {
+        ModelContextLookup::Unreadable => return Err(unavailable()),
+        ModelContextLookup::Absent => return Err(format!("{model} is not in Grok's model list")),
+        ModelContextLookup::Found { window, offered } => (window, offered),
+    };
+    offered.extend(window);
+    offered.sort_unstable();
+    offered.dedup();
+    if offered.is_empty() {
+        return Err(unavailable());
+    }
+    if offered.contains(&tokens) {
+        return Ok(());
+    }
+    let sizes = offered
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "{model} does not offer a window of {tokens} tokens; it offers {sizes}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unnamed_model_refuses_before_lookup() {
+        let result = validate_context_window(None, 256_000, |_| panic!("unexpected lookup"));
+        assert_eq!(
+            result.unwrap_err(),
+            "the offered sizes for grok's default model are not available: name a model"
+        );
+    }
+
+    #[test]
+    fn context_selection_includes_the_own_window_and_orders_each_size_once() {
+        let lookup = |model: &str| {
+            assert_eq!(model, "Model-A");
+            ModelContextLookup::Found {
+                window: Some(128_000),
+                offered: vec![500_000, 256_000, 500_000],
+            }
+        };
+        assert_eq!(
+            validate_context_window(Some("Model-A"), 128_000, lookup),
+            Ok(())
+        );
+        assert_eq!(
+            validate_context_window(Some("Model-A"), 1, lookup).unwrap_err(),
+            "Model-A does not offer a window of 1 tokens; it offers 128000, 256000, 500000"
+        );
+    }
 
     #[test]
     fn sidecar_paths_preserve_the_lexical_parent_and_match_a_bare_history() {

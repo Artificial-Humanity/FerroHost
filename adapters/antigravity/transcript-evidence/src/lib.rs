@@ -1,10 +1,56 @@
-//! Native Antigravity transcript text, hydration, step-index, and usage evidence.
+//! Native Antigravity transcript roles, text, hydration, step-index, and usage evidence.
+
+use std::{fs, path::Path};
 
 use serde_json::Value;
 
 mod hydration;
 
 pub use hydration::{has_truncation_marker, hydrate_truncated_turns};
+
+/// Map an exact native transcript `type` tag to its display role.
+pub fn display_role_for_type(record_type: &str) -> Option<&'static str> {
+    match record_type {
+        "USER_INPUT" => Some("user"),
+        "PLANNER_RESPONSE" => Some("assistant"),
+        "GENERIC" | "TOOL_RESULT" => Some("tool"),
+        "SYSTEM" | "SYSTEM_MESSAGE" => Some("system"),
+        _ => None,
+    }
+}
+
+/// Map a native role or source alias after the caller trims and ASCII-lowercases it.
+pub fn display_role_alias(normalized: &str) -> Option<&'static str> {
+    match normalized {
+        "user_explicit" => Some("user"),
+        "planner_response" => Some("assistant"),
+        "system_message" => Some("system"),
+        _ => None,
+    }
+}
+
+/// Native record kinds used as evidence by the bounded identity scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityRecordKind {
+    UserInput,
+    PlannerResponse,
+    ToolOutput,
+}
+
+/// Recognize only the native record tags and historical spellings used by that scan.
+pub fn identity_record_kind(record_type: &str) -> Option<IdentityRecordKind> {
+    match record_type {
+        "USER_INPUT" => Some(IdentityRecordKind::UserInput),
+        "PLANNER_RESPONSE" | "planner_response" => Some(IdentityRecordKind::PlannerResponse),
+        "GENERIC" | "generic" | "TOOL_RESULT" => Some(IdentityRecordKind::ToolOutput),
+        _ => None,
+    }
+}
+
+/// Recognize the visible tool output header after leading whitespace.
+pub fn starts_with_tool_output_header(text: &str) -> bool {
+    text.trim_start().starts_with("Created At:")
+}
 
 /// What the native wrappers indicate about the unwrapped text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +187,20 @@ pub fn reset_transcript_content(raw: &str) -> String {
     }
 }
 
+/// Rewind the selected compact and full transcripts after a successful cascade reset.
+/// Check compact first, following symlinks to files. Stop on the first read or write error.
+pub fn rewind_transcript_files(compact: &Path, full: &Path) -> Result<(), String> {
+    for path in [compact, full] {
+        if path.is_file() {
+            let raw = fs::read_to_string(path)
+                .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+            fs::write(path, reset_transcript_content(&raw))
+                .map_err(|err| format!("failed to truncate {}: {err}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 pub struct UsageEvidence<'a> {
     pub step_index: Option<u64>,
     pub kind: UsageKind<'a>,
@@ -237,6 +297,40 @@ pub fn decode_usage(row: &Value) -> UsageEvidence<'_> {
     }
 }
 
+/// Check for an unescaped row marker anywhere in the raw line before parsing JSON.
+pub fn has_rate_limit_row_marker(line: &str) -> bool {
+    line.contains("ERROR_MESSAGE") || line.contains("PLANNER_RESPONSE")
+}
+
+/// The effect of an Antigravity transcript row on current rate-limit evidence.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RateLimitObservation<'a> {
+    Unchanged,
+    Cleared,
+    Reported {
+        reason: &'a str,
+        timestamp: Option<&'a Value>,
+    },
+}
+
+/// Decode rate-limit evidence using the caller's reason classifier.
+pub fn decode_rate_limit<'a>(
+    row: &'a Value,
+    is_rate_text: impl Fn(&str) -> bool,
+) -> RateLimitObservation<'a> {
+    match row.get("type").and_then(Value::as_str) {
+        Some("PLANNER_RESPONSE") => RateLimitObservation::Cleared,
+        Some("ERROR_MESSAGE") => match row.get("error").and_then(Value::as_str) {
+            Some(reason) if is_rate_text(reason) => RateLimitObservation::Reported {
+                reason,
+                timestamp: row.get("created_at"),
+            },
+            _ => RateLimitObservation::Unchanged,
+        },
+        _ => RateLimitObservation::Unchanged,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepObservation {
     pub index: u64,
@@ -319,6 +413,79 @@ fn context_token_count(value: Option<&Value>) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn identity_tags_and_tool_header_keep_distinct_exact_spellings() {
+        use IdentityRecordKind::*;
+
+        for (tag, expected) in [
+            ("USER_INPUT", Some(UserInput)),
+            ("user_input", None),
+            ("user_explicit", None),
+            ("PLANNER_RESPONSE", Some(PlannerResponse)),
+            ("planner_response", Some(PlannerResponse)),
+            ("Planner_Response", None),
+            ("GENERIC", Some(ToolOutput)),
+            ("generic", Some(ToolOutput)),
+            ("TOOL_RESULT", Some(ToolOutput)),
+            ("tool_result", None),
+            (" PLANNER_RESPONSE", None),
+            ("SYSTEM_MESSAGE", None),
+        ] {
+            assert_eq!(identity_record_kind(tag), expected, "{tag:?}");
+        }
+        assert!(starts_with_tool_output_header("\u{2003}Created At:"));
+        assert!(!starts_with_tool_output_header("created At:"));
+        assert!(!starts_with_tool_output_header("x Created At:"));
+    }
+
+    #[test]
+    fn rate_limit_marker_checks_the_raw_line() {
+        assert!(has_rate_limit_row_marker(r#"{"type":"ERROR_MESSAGE"}"#));
+        assert!(has_rate_limit_row_marker(r#"{"type":"PLANNER_RESPONSE"}"#));
+        assert!(!has_rate_limit_row_marker(
+            r#"{"type":"\u0045RROR_MESSAGE"}"#
+        ));
+        assert!(!has_rate_limit_row_marker(
+            r#"{"type":"\u0050LANNER_RESPONSE"}"#
+        ));
+        assert!(has_rate_limit_row_marker(
+            r#"{"type":"\u0045RROR_MESSAGE","content":"PLANNER_RESPONSE"}"#
+        ));
+    }
+
+    #[test]
+    fn rate_limit_observation_keeps_raw_evidence_and_only_clears_on_planner_response() {
+        let row = json!({
+            "type":"ERROR_MESSAGE",
+            "error":" 429 rate limit\n",
+            "created_at":{"unexpected":true},
+        });
+        let is_rate_text = |reason: &str| reason.contains("429");
+        assert_eq!(
+            decode_rate_limit(&row, is_rate_text),
+            RateLimitObservation::Reported {
+                reason: " 429 rate limit\n",
+                timestamp: row.get("created_at"),
+            },
+        );
+        assert_eq!(
+            decode_rate_limit(&json!({"type":"PLANNER_RESPONSE","error":[]}), is_rate_text),
+            RateLimitObservation::Cleared,
+        );
+        for row in [
+            json!({"type":"ERROR_MESSAGE","error":["429"]}),
+            json!({"type":"ERROR_MESSAGE","error":"disk full"}),
+            json!({"type":"error_message","error":"429"}),
+            json!({"type":["ERROR_MESSAGE"],"error":"429"}),
+            json!(["ERROR_MESSAGE", "429"]),
+        ] {
+            assert_eq!(
+                decode_rate_limit(&row, is_rate_text),
+                RateLimitObservation::Unchanged,
+            );
+        }
+    }
 
     #[test]
     fn wrapper_classification_uses_the_original_envelope() {

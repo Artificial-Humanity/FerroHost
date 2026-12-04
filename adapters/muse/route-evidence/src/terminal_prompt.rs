@@ -18,6 +18,14 @@ struct TerminalBindings<'a> {
     tmux_pane: Option<&'a str>,
 }
 
+/// Muse prefers the named terminal target over the pane ID. Callers filter the raw hints.
+pub fn ordered_terminal_targets<'a>(
+    tmux_target: Option<&'a str>,
+    tmux_pane: Option<&'a str>,
+) -> [Option<&'a str>; 2] {
+    [tmux_target, tmux_pane]
+}
+
 /// Project a legacy binding into the adapter's opaque prompt data. The caller retains the
 /// independently admitted working directory, including platform-native paths.
 pub fn terminal_prompt_envelope(
@@ -69,7 +77,7 @@ impl TerminalPromptRoute for MuseTerminalPromptRoute {
         let live_only = mode == TerminalPromptMode::LiveOnly;
         let mut targets = Vec::new();
         if live_only || terminal_override_set || headless_override.is_none() {
-            for target in [bindings.tmux_target, bindings.tmux_pane]
+            for target in ordered_terminal_targets(bindings.tmux_target, bindings.tmux_pane)
                 .into_iter()
                 .flatten()
                 .map(str::trim)

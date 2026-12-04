@@ -21,6 +21,7 @@ pub mod attempt_output;
 mod catalog;
 mod doctor;
 mod error;
+pub mod http_completion;
 mod identity;
 mod launch;
 mod mcp;
@@ -48,20 +49,22 @@ pub use doctor::{
 pub use error::VendorAdapterError;
 pub use identity::AdapterIdentityBinding;
 pub use launch::{
-    AttachOrResumeRequest, ConfigEffectiveScope, Launch, LaunchPrerequisiteRefusal,
-    LaunchSignInIssue, LaunchSpec, TerminalLaunch, VendorConfigSpec, VendorDaemonLaunchEvidence,
-    VendorLaunchOptions, VendorLaunchPlan, VendorLaunchRequest,
+    AttachOrResumeRequest, ConfigEffectiveScope, HostedPermissionFallback, Launch,
+    LaunchPrerequisiteRefusal, LaunchSignInIssue, LaunchSpec, TerminalLaunch, VendorConfigSpec,
+    VendorDaemonLaunchEvidence, VendorHostAdapter, VendorLaunchOptions, VendorLaunchPlan,
+    VendorLaunchRequest, resolve_hosted_permission_args,
 };
 pub use mcp::{Mcp, McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue, McpServer};
 pub use mcp_target::{McpProjectLayout, McpProjectTarget};
 pub use permissions::{
-    AutoApproval, NativePermissionSupport, Posture, RulePreset, SandboxChoice, Transport,
+    AutoApproval, CatalogPermissionMetadata, NativePermissionSupport, PermissionAxis, Posture,
+    RulePreset, SandboxChoice, TailoredPermissionPreset, TailoredPresetNote, Transport,
     UnenforcedDefaults,
 };
 pub use route::RouteEnvelope;
 pub use screen::{
-    ReadinessEvidence, Screen, ScreenActivityEvidence, ScreenBlockerEvidence, StartupPromptRule,
-    is_horizontal_rule_line, strip_dialog_box_prefix,
+    ComposerGeometry, ReadinessEvidence, Screen, ScreenActivityEvidence, ScreenBlockerEvidence,
+    StartupPromptRule, is_horizontal_rule_line, strip_dialog_box_prefix,
 };
 pub use session::{
     AdapterReadiness, PostCompactionContext, Session, TeardownOutcome, TeardownTarget,
