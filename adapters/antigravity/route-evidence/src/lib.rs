@@ -3,6 +3,7 @@
 pub mod agentapi;
 mod brain;
 mod cli_log;
+pub mod control;
 
 use std::path::{Path, PathBuf};
 
