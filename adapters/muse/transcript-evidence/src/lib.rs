@@ -223,6 +223,39 @@ pub fn quota_events(transcript: &str) -> impl Iterator<Item = QuotaEvent> + '_ {
     })
 }
 
+/// The latest active subscription exhaustion reported by a Muse transcript.
+#[derive(Debug, PartialEq, Eq)]
+pub struct QuotaExhaustion {
+    pub reason: String,
+    pub resets_at_ms: Option<u64>,
+    pub observed_at_ms: Option<u64>,
+}
+
+/// Track exhaustion in file order. Completion clears it, and only the latest
+/// remaining failure is checked for expiry against the caller's clock.
+pub fn latest_quota_exhaustion(
+    transcript: &str,
+    now_ms: u64,
+    mut parse_observed_timestamp: impl FnMut(&Value) -> Option<u64>,
+    mut parse_reset_timestamp: impl FnMut(&str) -> Option<u64>,
+) -> Option<QuotaExhaustion> {
+    let mut exhaustion = None;
+    for event in quota_events(transcript) {
+        exhaustion = match event {
+            QuotaEvent::ModelCompleted => None,
+            QuotaEvent::Exhausted {
+                reason,
+                observed_at,
+            } => Some(QuotaExhaustion {
+                resets_at_ms: reset_token_from_reason(&reason).and_then(&mut parse_reset_timestamp),
+                reason,
+                observed_at_ms: observed_at.as_ref().and_then(&mut parse_observed_timestamp),
+            }),
+        };
+    }
+    exhaustion.filter(|current| current.resets_at_ms.is_none_or(|reset| reset > now_ms))
+}
+
 /// Extract the first reset token from an exhaustion reason for the caller to parse.
 pub fn reset_token_from_reason(reason: &str) -> Option<&str> {
     reason.split_once("resets at ")?.1.split_whitespace().next()
@@ -455,6 +488,53 @@ mod tests {
             Some("2099-01-01T00:00:00Z.")
         );
         assert_eq!(reset_token_from_reason("quota resets at   "), None);
+    }
+
+    #[test]
+    fn quota_timeline_replaces_exhaustion_before_applying_expiry() {
+        let row = |event| json!({"payload_type": "runtime.session", "payload": {"event": event}});
+        let failure = |kind, reason| row(json!({"kind": kind, "reason": reason}));
+        let mut first = failure("failed", "Subscription quota exhausted, resets at 50");
+        first["recorded_at"] = json!(90);
+        let latest_reason = " Subscription quota exhausted, resets at 30 ";
+        let mut latest = failure("model_failure_terminal_intent", latest_reason);
+        latest["timestamp"] = json!("70");
+        let transcript = format!("{first}\n{latest}\n");
+        let current = |raw: &str, now_ms| {
+            latest_quota_exhaustion(
+                raw,
+                now_ms,
+                |value| value.as_u64().or_else(|| value.as_str()?.parse().ok()),
+                |token| token.parse().ok(),
+            )
+        };
+        assert_eq!(
+            current(&transcript, 29),
+            Some(QuotaExhaustion {
+                reason: latest_reason.to_string(),
+                resets_at_ms: Some(30),
+                observed_at_ms: Some(70),
+            }),
+        );
+        assert_eq!(current(&transcript, 30), None);
+        assert_eq!(current(&transcript, 31), None);
+
+        let unknown_reason = "Subscription quota exhausted, resets at invalid";
+        let mut unknown = failure("failed", unknown_reason);
+        unknown["recorded_at"] = Value::Null;
+        unknown["timestamp"] = json!(60);
+        let completed = row(json!({"kind": "model_completed"}));
+        let replaced = format!("{transcript}{unknown}\n");
+        let cleared = format!("{replaced}{completed}\n");
+        let resumed = format!("{cleared}{unknown}");
+        let exhaustion_without_times = Some(QuotaExhaustion {
+            reason: unknown_reason.to_string(),
+            resets_at_ms: None,
+            observed_at_ms: None,
+        });
+        assert_eq!(current(&replaced, 29), exhaustion_without_times);
+        assert_eq!(current(&cleared, 29), None);
+        assert_eq!(current(&resumed, 29), exhaustion_without_times);
     }
 
     #[test]
