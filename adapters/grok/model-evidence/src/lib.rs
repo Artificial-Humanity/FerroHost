@@ -4,7 +4,8 @@ mod context;
 
 pub use context::{
     ContextObservation, ContextSidecarPaths, context_observation, context_sidecar_paths,
-    read_context_observation, session_summary_path,
+    read_context_observation, session_summary_path, validate_context_window,
+    validate_default_context_window,
 };
 
 use std::path::{Path, PathBuf};

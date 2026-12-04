@@ -539,6 +539,7 @@ dependencies = [
 name = "ferrohost-grok-model-evidence"
 version = "0.1.0"
 dependencies = [
+ "ferrohost-contracts",
  "serde_json",
  "toml",
 ]
