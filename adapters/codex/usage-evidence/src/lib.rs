@@ -4,12 +4,14 @@ use serde_json::Value;
 
 mod account;
 mod quota;
+mod snapshot;
 
 pub use account::{read_account_plan, rollout_matches_account_home};
 pub use quota::{
     QuotaRecord, QuotaWindowEvidence, RolloutQuota, account_plan_from_auth, latest_rollout_quota,
     normalize_codex_plan, quota_records,
 };
+pub use snapshot::{SnapshotCursor, SnapshotReconciliation};
 
 /// Native context measurements from the same Codex token-count record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +71,7 @@ pub enum UsageEvidence<'a> {
     },
 }
 
-/// Read Codex's event fields while leaving validation and accounting to the consumer.
+/// Read Codex's native event fields from an already-decoded transcript row.
 pub fn decode_usage(row: &Value) -> UsageEvidence<'_> {
     match row.get("type").and_then(Value::as_str) {
         Some("session_meta") => UsageEvidence::SessionMeta {
