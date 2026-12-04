@@ -1,9 +1,11 @@
-//! Decodes native Codex usage and account plan evidence.
+//! Observes native Codex usage and account plan evidence.
 
 use serde_json::Value;
 
+mod account;
 mod quota;
 
+pub use account::{read_account_plan, rollout_matches_account_home};
 pub use quota::{
     QuotaRecord, QuotaWindowEvidence, account_plan_from_auth, normalize_codex_plan, quota_records,
 };
