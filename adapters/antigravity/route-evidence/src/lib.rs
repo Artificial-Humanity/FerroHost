@@ -18,6 +18,9 @@ pub const VENDOR_ID: &str = "antigravity";
 /// Default executable name for the Antigravity CLI.
 pub const AGY_BINARY: &str = "agy";
 
+/// Antigravity's legacy skill directory relative to the user's home.
+pub const HOME_SKILLS_DIR: &str = ".gemini/config/skills";
+
 /// Arguments to run the Antigravity CLI's own updater.
 pub const SELF_UPDATE_ARGS: &[&str] = &["update"];
 
