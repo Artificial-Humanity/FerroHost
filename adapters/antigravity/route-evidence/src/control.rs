@@ -1,5 +1,7 @@
 //! Native endpoint evidence for Antigravity reset and interrupt.
 
+use std::borrow::Cow;
+
 use crate::{CSRF_TOKEN_ENV, LS_ADDRESS_ENV, loopback_ls_port};
 
 fn nonempty_hint(hint: Option<&str>) -> Option<&str> {
@@ -40,9 +42,16 @@ pub fn reset_address_error(route: Option<&str>, environment: Option<&str>) -> St
     }
 }
 
-/// Control calls prefer the route token independently of which address was selected.
-pub fn csrf_token<'a>(route: Option<&'a str>, environment: Option<&'a str>) -> Option<&'a str> {
-    nonempty_hint(route).or_else(|| nonempty_hint(environment))
+/// Control calls consult the environment only when the route has no usable token.
+pub fn csrf_token(
+    route: Option<&str>,
+    read_environment: impl FnOnce() -> Option<String>,
+) -> Option<Cow<'_, str>> {
+    if let Some(token) = nonempty_hint(route) {
+        return Some(Cow::Borrowed(token));
+    }
+    read_environment()
+        .and_then(|token| nonempty_hint(Some(&token)).map(|token| Cow::Owned(token.to_owned())))
 }
 
 /// Check the selected native control endpoint before constructing a request.
@@ -123,19 +132,18 @@ mod tests {
     fn native_control_keeps_token_precedence_and_validates_it_before_the_port() {
         let address = listening_address(Some("7122"), Some("7123"), |address| address == "7123")
             .expect("environment address");
+        let route_token = csrf_token(Some(" route-token "), || {
+            panic!("the environment must not be read when the route supplies a token")
+        });
         assert_eq!(
-            checked_endpoint(
-                address,
-                csrf_token(Some(" route-token "), Some("environment-token")),
-                "reset",
-            ),
+            checked_endpoint(address, route_token.as_deref(), "reset"),
             Ok((7123, "route-token"))
         );
         assert_eq!(
-            csrf_token(Some(" \t "), Some(" environment-token ")),
+            csrf_token(Some(" \t "), || Some(" environment-token ".to_owned())).as_deref(),
             Some("environment-token")
         );
-        assert_eq!(csrf_token(None, Some(" ")), None);
+        assert_eq!(csrf_token(None, || Some(" ".to_owned())), None);
 
         for token in ["has\u{2003}space", "has\u{0085}control", "has\tspace"] {
             assert_eq!(
