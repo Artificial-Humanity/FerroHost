@@ -27,6 +27,38 @@ pub fn tmux_persona_candidate<'a>(session: &'a str, window: &str) -> Option<&'a 
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "grok-";
 
+const SESSION_ID_FIELD: &str = "session_id";
+const SESSION_ID_ALIAS: &str = "sessionId";
+const CWD_FIELD: &str = "cwd";
+const TMUX_TARGET_FIELD: &str = "tmux_target";
+const TMUX_PANE_FIELD: &str = "tmux_pane";
+
+/// Primary session ID and its alias in flat legacy rows.
+pub const LEGACY_ID_FIELDS: [&str; 2] = [SESSION_ID_FIELD, SESSION_ID_ALIAS];
+
+/// PID field accepted in flat legacy route rows.
+pub const LEGACY_PID_FIELD: &str = "pid";
+
+/// Text fields accepted in flat legacy route rows, including unused discovery hints.
+pub const LEGACY_TEXT_FIELDS: &[&str] = &[
+    SESSION_ID_FIELD,
+    SESSION_ID_ALIAS,
+    CWD_FIELD,
+    TMUX_TARGET_FIELD,
+    TMUX_PANE_FIELD,
+    "grok_exe",
+    "transcript_path",
+    "tmux_session",
+];
+
+/// Fields accepted inside the tagged legacy route (aside from its kind).
+pub const LEGACY_TYPED_FIELDS: &[&str] = &[
+    SESSION_ID_FIELD,
+    CWD_FIELD,
+    TMUX_TARGET_FIELD,
+    TMUX_PANE_FIELD,
+];
+
 /// Persisted terminal binding, including the working directory outside the prompt projection.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +66,34 @@ pub struct PersistedRoutePayload {
     pub cwd: Option<PathBuf>,
     pub tmux_target: Option<String>,
     pub tmux_pane: Option<String>,
+}
+
+impl PersistedRoutePayload {
+    /// Decode historical flat route evidence. A present primary ID masks its alias.
+    pub fn from_legacy(item: &Value) -> Option<(&str, Self)> {
+        let session_id = item
+            .get(SESSION_ID_FIELD)
+            .or_else(|| item.get(SESSION_ID_ALIAS))?
+            .as_str()?;
+        let tmux_hint = |field| {
+            item.get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|hint| !hint.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        Some((
+            session_id,
+            Self {
+                cwd: item
+                    .get(CWD_FIELD)
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from),
+                tmux_target: tmux_hint(TMUX_TARGET_FIELD),
+                tmux_pane: tmux_hint(TMUX_PANE_FIELD),
+            },
+        ))
+    }
 }
 
 /// Session ID exported by the Grok harness.

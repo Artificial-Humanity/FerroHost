@@ -13,6 +13,12 @@ pub const LEGACY_ID_FIELDS: [&str; 2] = [THREAD_ID_FIELD, SESSION_ID_FIELD];
 /// The old session index emitted the thread name as a discovery hint.
 pub const LEGACY_THREAD_NAME_FIELD: &str = "thread_name";
 
+/// Fields accepted inside the tagged legacy route (aside from its kind).
+pub const LEGACY_TYPED_FIELDS: &[&str] = &[THREAD_ID_FIELD, CWD_FIELD];
+
+/// PID field accepted in flat legacy route rows.
+pub const LEGACY_PID_FIELD: &str = "pid";
+
 /// Optional text fields and discovery hints accepted by the flat Agent Bus reader.
 pub const LEGACY_TEXT_FIELDS: &[&str] = &[
     THREAD_ID_FIELD,

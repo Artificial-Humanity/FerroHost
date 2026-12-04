@@ -13,7 +13,10 @@ mod messaging_key;
 mod peer_socket;
 mod terminal_address;
 
-pub use direct_binding::{DirectRouteBinding, LEGACY_TEXT_FIELDS, messaging_socket_pid};
+pub use direct_binding::{
+    DirectRouteBinding, LEGACY_PID_FIELD, LEGACY_TEXT_FIELDS, LEGACY_TYPED_FIELDS,
+    messaging_socket_pid,
+};
 pub use messaging_key::{read_claude_key, resolve_claude_key_path};
 #[cfg(unix)]
 pub use peer_socket::{PeerSocketError, send_peer_prompt};

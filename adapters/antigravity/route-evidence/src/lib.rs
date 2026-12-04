@@ -31,6 +31,32 @@ pub const SELF_UPDATE_ARGS: &[&str] = &["update"];
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "agy-";
 
+const CONVERSATION_ID_FIELD: &str = "conversation_id";
+const LS_ADDRESS_FIELD: &str = "ls_address";
+const CSRF_TOKEN_FIELD: &str = "csrf_token";
+const AGENTAPI_EXE_FIELD: &str = "agentapi_exe";
+
+/// PID field accepted in flat legacy route rows.
+pub const LEGACY_PID_FIELD: &str = "ls_pid";
+
+/// Text fields accepted in flat legacy route rows, including unused discovery hints.
+pub const LEGACY_TEXT_FIELDS: &[&str] = &[
+    CONVERSATION_ID_FIELD,
+    LS_ADDRESS_FIELD,
+    CSRF_TOKEN_FIELD,
+    AGENTAPI_EXE_FIELD,
+    "cwd",
+];
+
+/// Fields accepted inside the tagged legacy route (aside from its kind).
+pub const LEGACY_TYPED_FIELDS: &[&str] = &[
+    CONVERSATION_ID_FIELD,
+    LEGACY_PID_FIELD,
+    LS_ADDRESS_FIELD,
+    CSRF_TOKEN_FIELD,
+    AGENTAPI_EXE_FIELD,
+];
+
 /// Native payload of a persisted Antigravity route. The envelope carries the conversation ID.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +65,35 @@ pub struct PersistedRoutePayload {
     pub ls_address: Option<String>,
     pub csrf_token: Option<String>,
     pub agentapi_exe: Option<PathBuf>,
+}
+
+impl PersistedRoutePayload {
+    /// Decode historical flat route evidence. Strict writers validate the original row.
+    pub fn from_legacy(item: &Value) -> Option<(&str, Self)> {
+        let conversation_id = item.get(CONVERSATION_ID_FIELD)?.as_str()?;
+        Some((
+            conversation_id,
+            Self {
+                // The historical recovery reader narrows wide PIDs.
+                ls_pid: item
+                    .get(LEGACY_PID_FIELD)
+                    .and_then(Value::as_u64)
+                    .map(|pid| pid as u32),
+                ls_address: item
+                    .get(LS_ADDRESS_FIELD)
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                csrf_token: item
+                    .get(CSRF_TOKEN_FIELD)
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                agentapi_exe: item
+                    .get(AGENTAPI_EXE_FIELD)
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from),
+            },
+        ))
+    }
 }
 
 /// Environment marker set by the Antigravity harness.

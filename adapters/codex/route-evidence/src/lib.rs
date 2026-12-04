@@ -9,7 +9,8 @@ mod direct_binding;
 mod filesystem;
 
 pub use direct_binding::{
-    DirectRouteBinding, LEGACY_ID_FIELDS, LEGACY_TEXT_FIELDS, LEGACY_THREAD_NAME_FIELD,
+    DirectRouteBinding, LEGACY_ID_FIELDS, LEGACY_PID_FIELD, LEGACY_TEXT_FIELDS,
+    LEGACY_THREAD_NAME_FIELD, LEGACY_TYPED_FIELDS,
 };
 
 pub use filesystem::{SessionIndex, read_session_index, rollout_files};
