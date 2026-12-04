@@ -56,7 +56,8 @@ pub use launch::{
 pub use mcp::{Mcp, McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue, McpServer};
 pub use mcp_target::{McpProjectLayout, McpProjectTarget};
 pub use permissions::{
-    AutoApproval, NativePermissionSupport, Posture, RulePreset, SandboxChoice, Transport,
+    AutoApproval, CatalogPermissionMetadata, NativePermissionSupport, PermissionAxis, Posture,
+    RulePreset, SandboxChoice, TailoredPermissionPreset, TailoredPresetNote, Transport,
     UnenforcedDefaults,
 };
 pub use route::RouteEnvelope;
