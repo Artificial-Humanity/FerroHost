@@ -149,3 +149,34 @@ pub fn build_hosted_argv(
     }
     argv
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosted_argv_adds_the_shared_app_server_only_when_requested() {
+        for (remote_control, remote_args) in
+            [(false, &[][..]), (true, &["--remote", "unix://"][..])]
+        {
+            let argv = build_hosted_argv(
+                "codex",
+                &["-a".into(), "on-request".into()],
+                remote_control,
+                Some("test-model"),
+                Some("medium"),
+                "--hello",
+            );
+            let mut expected = vec!["codex", "-a", "on-request"];
+            expected.extend_from_slice(remote_args);
+            expected.extend([
+                "--model",
+                "test-model",
+                "-c",
+                "model_reasoning_effort=\"medium\"",
+                "Prompt: --hello",
+            ]);
+            assert_eq!(argv, expected);
+        }
+    }
+}
