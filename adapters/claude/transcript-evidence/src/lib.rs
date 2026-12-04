@@ -4,9 +4,22 @@ use serde_json::Value;
 
 pub mod display;
 
+/// Whether the row is marked as metadata by an explicit Boolean flag.
+pub fn is_meta(row: &Value) -> bool {
+    row.get("isMeta").and_then(Value::as_bool) == Some(true)
+}
+
 /// Whether the row is marked as a sidechain by an explicit Boolean flag.
 pub fn is_sidechain(row: &Value) -> bool {
     row.get("isSidechain").and_then(Value::as_bool) == Some(true)
+}
+
+/// The native agent name and custom title in recorded order, when they are strings.
+pub fn recorded_agent_names(row: &Value) -> [Option<&str>; 2] {
+    [
+        row.get("agentName").and_then(Value::as_str),
+        row.get("customTitle").and_then(Value::as_str),
+    ]
 }
 
 /// Read the newest positive context count, including output tokens on usage rows.

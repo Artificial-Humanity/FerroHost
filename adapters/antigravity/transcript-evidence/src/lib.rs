@@ -29,6 +29,29 @@ pub fn display_role_alias(normalized: &str) -> Option<&'static str> {
     }
 }
 
+/// Native record kinds used as evidence by the bounded identity scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityRecordKind {
+    UserInput,
+    PlannerResponse,
+    ToolOutput,
+}
+
+/// Recognize only the native record tags and historical spellings used by that scan.
+pub fn identity_record_kind(record_type: &str) -> Option<IdentityRecordKind> {
+    match record_type {
+        "USER_INPUT" => Some(IdentityRecordKind::UserInput),
+        "PLANNER_RESPONSE" | "planner_response" => Some(IdentityRecordKind::PlannerResponse),
+        "GENERIC" | "generic" | "TOOL_RESULT" => Some(IdentityRecordKind::ToolOutput),
+        _ => None,
+    }
+}
+
+/// Recognize the visible tool output header after leading whitespace.
+pub fn starts_with_tool_output_header(text: &str) -> bool {
+    text.trim_start().starts_with("Created At:")
+}
+
 /// What the native wrappers indicate about the unwrapped text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WrapperKind {
@@ -390,6 +413,31 @@ fn context_token_count(value: Option<&Value>) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn identity_tags_and_tool_header_keep_distinct_exact_spellings() {
+        use IdentityRecordKind::*;
+
+        for (tag, expected) in [
+            ("USER_INPUT", Some(UserInput)),
+            ("user_input", None),
+            ("user_explicit", None),
+            ("PLANNER_RESPONSE", Some(PlannerResponse)),
+            ("planner_response", Some(PlannerResponse)),
+            ("Planner_Response", None),
+            ("GENERIC", Some(ToolOutput)),
+            ("generic", Some(ToolOutput)),
+            ("TOOL_RESULT", Some(ToolOutput)),
+            ("tool_result", None),
+            (" PLANNER_RESPONSE", None),
+            ("SYSTEM_MESSAGE", None),
+        ] {
+            assert_eq!(identity_record_kind(tag), expected, "{tag:?}");
+        }
+        assert!(starts_with_tool_output_header("\u{2003}Created At:"));
+        assert!(!starts_with_tool_output_header("created At:"));
+        assert!(!starts_with_tool_output_header("x Created At:"));
+    }
 
     #[test]
     fn rate_limit_marker_checks_the_raw_line() {
