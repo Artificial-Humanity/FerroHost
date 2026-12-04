@@ -3,6 +3,7 @@ use std::path::Path;
 
 use ferrohost_adapter_support::settings::{FinalLink, SettingsFile, read_settings};
 use ferrohost_adapter_support::settings_file;
+use ferrohost_claude_settings_syntax::merge_inline_settings;
 use ferrohost_contracts::{Doctor, VendorDoctorContext, VendorUpdateStatus, valid_release_version};
 use serde_json::Value;
 
@@ -14,6 +15,16 @@ const MANAGED_SETTINGS_D: SettingsFile = settings_file!("managed-settings.d");
 #[derive(Debug)]
 pub struct ClaudeVersionAdapter {
     merge_settings: fn(&mut Vec<String>, &str) -> Result<(), String>,
+}
+
+impl Default for ClaudeVersionAdapter {
+    fn default() -> Self {
+        Self::new(|args, settings| {
+            // Preserve the stock Doctor diagnostic for conflicts in compiled launch settings.
+            merge_inline_settings(args, &[settings])
+                .map_err(|error| format!("internal safety audit failed: {error}"))
+        })
+    }
 }
 
 impl ClaudeVersionAdapter {
@@ -410,6 +421,51 @@ mod tests {
                 "external.json"
             ]
         );
+    }
+
+    #[test]
+    fn stock_merger_uses_native_settings_syntax_and_preserves_conflict_diagnostics() {
+        let adapter = ClaudeVersionAdapter::default();
+        let mut options = [
+            "--model",
+            "opus",
+            r#"--settings={"permissions":{"allow":["Read"]}}"#,
+            "--settings",
+            r#"{"permissions":{"allow":["Read","Write"]}}"#,
+            "prompt",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(adapter.merge_hosted_settings(&mut options), Ok(true));
+        assert_eq!(&options[..3], ["--model", "opus", "--settings"]);
+        assert_eq!(&options[4..], ["prompt"]);
+        let merged: Value = serde_json::from_str(&options[3]).unwrap();
+        assert_eq!(
+            merged,
+            serde_json::json!({
+                "env": {"DISABLE_AUTOUPDATER": "1"},
+                "permissions": {"allow": ["Read", "Write"]},
+            })
+        );
+
+        let mut conflicting = [
+            "--settings={}",
+            "--model",
+            "opus",
+            "--settings",
+            r#"{"env":{"DISABLE_AUTOUPDATER":"0"}}"#,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            adapter.merge_hosted_settings(&mut conflicting),
+            Err(concat!(
+                "the launch settings disagree with the hosted settings: ",
+                "internal safety audit failed: two settings disagree on `env.DISABLE_AUTOUPDATER`"
+            )
+            .into())
+        );
+        assert_eq!(conflicting, ["--model", "opus"]);
     }
 
     #[test]
