@@ -65,6 +65,44 @@ pub fn starts_with_system_notice_opener(text: &str) -> bool {
         .any(|opener| text.starts_with(opener))
 }
 
+/// Unwrap a single outer `<pasted_content id="X">...</pasted_content id="X">` wrapper when the
+/// entire string (ignoring outer whitespace) is enclosed by matching open and close tags with the
+/// same non-empty `id` and no sibling block with the same `id` appears inside.
+pub fn strip_outer_pasted_content_wrapper(content: &str) -> Option<String> {
+    const OPEN_PREFIX: &str = "<pasted_content id=\"";
+    let trimmed = content.trim();
+    let after_prefix = trimmed.strip_prefix(OPEN_PREFIX)?;
+    let id_end = after_prefix.find('"')?;
+    let id = &after_prefix[..id_end];
+    if id.is_empty()
+        || id.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+    {
+        return None;
+    }
+    let after_open = after_prefix[id_end..].strip_prefix("\">")?;
+    let close_tag = format!("</pasted_content id=\"{id}\">");
+    let raw_inner = after_open.strip_suffix(&close_tag)?;
+    let open_tag = format!("<pasted_content id=\"{id}\">");
+    // Reject sibling blocks with the same id (`<pasted_content id="X">...</pasted_content id="X"> ... <pasted_content id="X">...</pasted_content id="X">`).
+    // Genuine nested paste tags inside a wrapper are backslash-escaped by Claude Code.
+    if raw_inner.contains(&close_tag) || raw_inner.contains(&open_tag) {
+        return None;
+    }
+    let inner = raw_inner.trim_matches(['\r', '\n']);
+    let unescaped = if inner.contains("pasted_content") {
+        inner
+            .replace("<\\pasted_content ", "<pasted_content ")
+            .replace("<\\pasted_content>", "<pasted_content>")
+            .replace("<\\/pasted_content ", "</pasted_content ")
+            .replace("<\\/pasted_content>", "</pasted_content>")
+            .replace("</\\pasted_content ", "</pasted_content ")
+            .replace("</\\pasted_content>", "</pasted_content>")
+    } else {
+        inner.to_string()
+    };
+    Some(unescaped)
+}
+
 const PEER_MESSAGE_OPEN: &str = "Another Claude session sent a message:";
 const PEER_MESSAGE_FOOTER: &str = "\n\nThis came from another Claude session";
 
@@ -196,5 +234,23 @@ pub fn slash_command_text(text: &str) -> Option<String> {
         TagText::Unterminated => None,
         TagText::Closed(args) if !args.trim().is_empty() => Some(format!("{name} {}", args.trim())),
         TagText::Closed(_) | TagText::Absent => Some(name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_outer_pasted_content_wrapper;
+
+    #[test]
+    fn outer_paste_preserves_inner_horizontal_whitespace_and_unescapes_nested_same_id() {
+        let wrapped = concat!(
+            "\u{2003}<pasted_content id=\"雪-星\">\r\n",
+            " \t<\\pasted_content id=\"雪-星\">波</\\pasted_content id=\"雪-星\"> \t\r\n",
+            "</pasted_content id=\"雪-星\">\u{2003}",
+        );
+        assert_eq!(
+            strip_outer_pasted_content_wrapper(wrapped).as_deref(),
+            Some(" \t<pasted_content id=\"雪-星\">波</pasted_content id=\"雪-星\"> \t"),
+        );
     }
 }
