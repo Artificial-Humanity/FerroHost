@@ -65,6 +65,37 @@ pub trait Screen: Adapter {
     }
 }
 
+/// Observe whether the cursor is at the start of a caller-selected ruled prompt row.
+///
+/// A rendered capture can omit newlines for wrapped scrollback. Accept a later physical
+/// cursor row only for the last composer row, with enough viewport space for every row below.
+/// Prompt indentation and width use character counts as in the rendered text.
+pub fn cursor_at_ruled_prompt_start(
+    lines: &[&str],
+    prompt_row: usize,
+    last_composer_row: bool,
+    (cursor_row, cursor_col): (u16, u16),
+    dimensions: Option<(u16, u16)>,
+) -> bool {
+    let Some(line) = lines.get(prompt_row) else {
+        return false;
+    };
+    let indentation = line.chars().take_while(|c| c.is_whitespace()).count();
+    if usize::from(cursor_col) > indentation + 2
+        || dimensions.is_some_and(|(_, cols)| cols > 0 && line.chars().count() >= usize::from(cols))
+    {
+        return false;
+    }
+    let cursor_row = usize::from(cursor_row);
+    let lines_below = lines.len() - (prompt_row + 1);
+    cursor_row == prompt_row
+        || (last_composer_row
+            && cursor_row > prompt_row
+            && dimensions.is_some_and(|(rows, _)| {
+                cursor_row.saturating_add(lines_below) < usize::from(rows)
+            }))
+}
+
 /// Strip indentation and the optional light then heavy left dialog border from a row.
 pub fn strip_dialog_box_prefix(line: &str) -> &str {
     let text = line.trim_start();
@@ -99,4 +130,29 @@ pub fn is_horizontal_rule_line(line: &str) -> bool {
         .filter(|&ch| is_box_drawing_rule_char(ch))
         .count();
     leading_box >= 8 && ends_with_box && box_chars * 5 >= total_chars * 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cursor_at_ruled_prompt_start;
+
+    #[test]
+    fn ruled_prompt_start_uses_the_selected_logical_row() {
+        let lines = ["output", " ❯ draft", "footer"];
+        assert!(cursor_at_ruled_prompt_start(&lines, 1, false, (1, 3), None));
+        assert!(cursor_at_ruled_prompt_start(
+            &lines,
+            1,
+            true,
+            (2, 3),
+            Some((4, 9))
+        ));
+        assert!(!cursor_at_ruled_prompt_start(
+            &lines,
+            usize::MAX,
+            true,
+            (0, 0),
+            None
+        ));
+    }
 }
