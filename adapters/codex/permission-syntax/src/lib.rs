@@ -4,12 +4,17 @@ use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 
 mod execpolicy;
 mod launch_axes;
+mod web;
 
 pub use execpolicy::{
     ExecpolicyFidelity, ExecpolicyIntent, ExecpolicyPattern, ExecpolicyTranslation,
     translate_execpolicy_rule,
 };
 pub use launch_axes::{ApprovalPolicy, ApprovalReviewer, LaunchAxes, SandboxMode};
+pub use web::{
+    WebControlUpdate, WebFidelity, WebLeg, WebRuleIntent, WebRuleTranslation, WebSearch,
+    translate_web_rule,
+};
 
 /// Native transports and automatic reviewer choices supported by the permission compiler.
 pub const PERMISSION_SUPPORT: NativePermissionSupport = NativePermissionSupport::new(
