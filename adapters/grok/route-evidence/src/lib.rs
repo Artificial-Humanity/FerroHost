@@ -49,6 +49,11 @@ pub fn hook_session_field(payload: &Value) -> Option<&Value> {
 
 /// Match the Grok hook's case-sensitive marker in a lossy transcript path string.
 pub fn hook_transcript_path_matches(path: &str) -> bool {
+    has_transcript_path_marker(path)
+}
+
+/// Match the case-sensitive Grok marker in a lossy transcript path string.
+pub fn has_transcript_path_marker(path: &str) -> bool {
     path.contains(".grok")
 }
 

@@ -43,6 +43,16 @@ pub const SESSION_ID_ENV: &str = "MUSE_SESSION_ID";
 
 const SESSION_TRANSCRIPT: &str = "session.jsonl";
 
+/// Return the default Muse data directory with native path separators.
+pub fn default_data_dir(home: &Path) -> PathBuf {
+    home.join(".local").join("share").join(VENDOR_ID)
+}
+
+/// Match the case-sensitive Muse name anywhere in a lossy transcript path string.
+pub fn has_transcript_path_marker(path: &str) -> bool {
+    path.contains(VENDOR_ID)
+}
+
 /// Return the default Muse session root under the given home.
 pub fn default_sessions_root(home: &Path) -> PathBuf {
     home.join(".local/share/muse/sessions")

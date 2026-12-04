@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{SESSION_TRANSCRIPT, VENDOR_ID};
+use super::{SESSION_TRANSCRIPT, VENDOR_ID, default_data_dir};
 
 /// A Muse transcript file found under a `sessions` directory.
 pub struct SessionTranscript {
@@ -21,10 +21,7 @@ const MUSE_MAX_TRANSCRIPTS: usize = 2000;
 const MUSE_MAX_DEPTH: usize = 5;
 
 pub(super) fn route_sessions_root(home: &Path) -> PathBuf {
-    home.join(".local")
-        .join("share")
-        .join(VENDOR_ID)
-        .join("sessions")
+    default_data_dir(home).join("sessions")
 }
 
 /// Return native route roots in default-first order. The caller selects whether to expose XDG.

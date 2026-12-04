@@ -17,6 +17,8 @@ pub use filesystem::{SessionIndex, read_session_index, rollout_files};
 /// Canonical vendor name for a persisted route envelope.
 pub const VENDOR_ID: &str = "codex";
 
+const ROLLOUT_PREFIX: &str = "rollout-";
+
 /// Read the hook's thread ID field, preserving presence for non-string values.
 pub fn hook_session_field(payload: &Value) -> Option<&Value> {
     payload.get("thread_id")
@@ -24,7 +26,19 @@ pub fn hook_session_field(payload: &Value) -> Option<&Value> {
 
 /// Match the Codex hook's case-sensitive marker in a lossy transcript path string.
 pub fn hook_transcript_path_matches(path: &str) -> bool {
+    has_transcript_path_marker(path)
+}
+
+/// Match the case-sensitive Codex marker in a lossy transcript path string.
+pub fn has_transcript_path_marker(path: &str) -> bool {
     path.contains(".codex")
+}
+
+/// Match the native rollout prefix on a UTF-8 basename, independently of its extension.
+pub fn has_rollout_filename(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(ROLLOUT_PREFIX))
 }
 
 /// Prefix accepted before a native ID in legacy session lookups.
@@ -129,7 +143,7 @@ pub fn rollout_route_metadata(path: &Path, head: &str) -> (String, Option<PathBu
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("");
-        if let Some(rest) = stem.strip_prefix("rollout-")
+        if let Some(rest) = stem.strip_prefix(ROLLOUT_PREFIX)
             && let Some(tail) = rest.get(rest.len().saturating_sub(36)..)
             && tail.len() == 36
         {
@@ -159,7 +173,7 @@ pub fn usage_transcript_root(home: &Path) -> PathBuf {
 /// Return the trailing filename bytes for Usage to validate as a UUID.
 /// Usage keys are inferred from the filename regardless of rollout metadata.
 pub fn usage_rollout_uuid_candidate(name: &str) -> Option<&str> {
-    if !name.starts_with("rollout-") {
+    if !name.starts_with(ROLLOUT_PREFIX) {
         return None;
     }
     let stem = name.strip_suffix(".jsonl")?;

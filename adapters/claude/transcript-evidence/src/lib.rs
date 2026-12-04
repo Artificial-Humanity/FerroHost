@@ -9,6 +9,44 @@ pub fn is_sidechain(row: &Value) -> bool {
     row.get("isSidechain").and_then(Value::as_bool) == Some(true)
 }
 
+/// Read the newest positive context count, including output tokens on usage rows.
+///
+/// A compaction boundary reports only its post-compaction count. If it lacks a
+/// positive count, continue to an earlier row even when this row has message usage.
+pub fn latest_context_used_tokens(jsonl: &str) -> Option<u64> {
+    for line in jsonl.lines().rev().map(str::trim) {
+        if !(line.contains("\"usage\"")
+            || line.contains("compact_boundary")
+            || line.contains("compactMetadata"))
+        {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if is_sidechain(&row) {
+            continue;
+        }
+        let tokens = if row.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+            row.pointer("/compactMetadata/postTokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        } else if let Some(usage) = row.pointer("/message/usage") {
+            let counter = |key| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+            counter("input_tokens")
+                .saturating_add(counter("cache_creation_input_tokens"))
+                .saturating_add(counter("cache_read_input_tokens"))
+                .saturating_add(counter("output_tokens"))
+        } else {
+            0
+        };
+        if tokens > 0 {
+            return Some(tokens);
+        }
+    }
+    None
+}
+
 /// Read the newest stated permission mode in the supplied JSONL.
 ///
 /// Invalid JSON and sidechain rows are skipped. A non-string value on the newest
@@ -142,6 +180,40 @@ fn first_rate_string<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_count_respects_raw_markers_and_compaction_precedence() {
+        let mixed = concat!(
+            r#"{"type":"user","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":4,"cache_read_input_tokens":3,"output_tokens":2}}}"#,
+            "\n",
+            r#"{"isSidechain":true,"message":{"usage":{"input_tokens":100}}}"#,
+            "\n",
+            r#"{"subtype":"compact_boundary","compactMetadata":{"postTokens":0},"message":{"usage":{"input_tokens":200}}}"#,
+            "\n",
+            r#"{"message":{"us\u0061ge":{"input_tokens":300}}}"#,
+            "\n",
+            "not JSON",
+        );
+        assert_eq!(latest_context_used_tokens(mixed), Some(19));
+        assert_eq!(
+            latest_context_used_tokens(
+                r#"{"type":"user","isSidechain":"true","subtype":"compact_boundary","compactMetadata":{"postTokens":91},"message":{"usage":{"input_tokens":200}}}"#,
+            ),
+            Some(91),
+        );
+        assert_eq!(
+            latest_context_used_tokens(
+                r#"{"message":{"usage":{"input_tokens":18446744073709551615,"output_tokens":33}}}"#,
+            ),
+            Some(u64::MAX),
+        );
+        assert_eq!(
+            latest_context_used_tokens(
+                r#"{"message":{"usage":{"input_tokens":-1,"cache_creation_input_tokens":1.5,"output_tokens":"4"}}}"#,
+            ),
+            None,
+        );
+    }
     use serde_json::json;
 
     #[test]

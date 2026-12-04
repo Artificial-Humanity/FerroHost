@@ -41,6 +41,18 @@ pub const SESSION_ID_ENV: &str = "CLAUDE_SESSION_ID";
 /// Native messaging socket path.
 pub const MESSAGING_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
 
+const DATA_DIR_NAME: &str = ".claude";
+
+/// Return the default Claude data directory without resolving the path.
+pub fn default_data_dir(home: &Path) -> PathBuf {
+    home.join(DATA_DIR_NAME)
+}
+
+/// Match the case-sensitive Claude marker in a lossy transcript path string.
+pub fn has_transcript_path_marker(path: &str) -> bool {
+    path.contains(DATA_DIR_NAME)
+}
+
 /// Return the default Usage discovery root with its legacy lexical spelling.
 pub fn usage_transcript_root(home: &Path) -> PathBuf {
     home.join(".claude/projects")
@@ -57,7 +69,7 @@ pub fn usage_transcript_stem(path: &Path) -> Option<&str> {
 
 /// Return the default native sessions directory without resolving the path.
 pub fn sessions_root(home: &Path) -> PathBuf {
-    home.join(".claude").join("sessions")
+    default_data_dir(home).join("sessions")
 }
 
 fn is_json_path(path: &Path) -> bool {
