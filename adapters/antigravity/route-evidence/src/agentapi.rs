@@ -9,8 +9,8 @@ use crate::{
     loopback_ls_port,
 };
 
-/// A configured Antigravity executable path is usable when it points to a file
-/// and its UTF-8 basename does not end in `.old`.
+/// A configured Antigravity executable path is usable when it points to a file,
+/// unless its basename is valid UTF-8 and ends in `.old`.
 pub fn agy_exe_is_usable(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     !name.ends_with(".old") && path.is_file()
