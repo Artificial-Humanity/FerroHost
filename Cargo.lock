@@ -275,6 +275,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-anthropic-messages"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-antigravity-attempt"
 version = "0.1.0"
 dependencies = [
@@ -491,6 +499,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-gemini-generate-content"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-grok-attempt"
 version = "0.1.0"
 dependencies = [
@@ -641,6 +657,14 @@ name = "ferrohost-ollama-terminal"
 version = "0.1.0"
 dependencies = [
  "ferrohost-contracts",
+]
+
+[[package]]
+name = "ferrohost-openai-chat-completions"
+version = "0.1.0"
+dependencies = [
+ "ferrohost-contracts",
+ "serde_json",
 ]
 
 [[package]]

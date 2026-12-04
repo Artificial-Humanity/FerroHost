@@ -21,6 +21,7 @@ pub mod attempt_output;
 mod catalog;
 mod doctor;
 mod error;
+pub mod http_completion;
 mod identity;
 mod launch;
 mod mcp;
