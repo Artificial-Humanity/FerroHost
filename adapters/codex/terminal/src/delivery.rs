@@ -1,4 +1,4 @@
-//! Native endpoint and CLI arguments for delivering input to Codex.
+//! Native endpoint, CLI arguments, and command recognition for delivering input to Codex.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -94,9 +94,39 @@ pub fn queue_args<'a>(thread_id: &'a str, text: &'a str) -> [&'a str; 5] {
     ["queue", "--thread", thread_id, "--message", text]
 }
 
+/// Recognize a standalone Codex compaction command.
+pub fn is_compact_command(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("/compact")
+}
+
+/// Recognize a standalone Codex session reset command.
+pub fn is_session_reset_command(text: &str) -> bool {
+    let command = text.trim();
+    command.eq_ignore_ascii_case("/new") || command.eq_ignore_ascii_case("/clear")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_commands_allow_unicode_whitespace_and_ascii_case() {
+        for (text, compact, reset) in [
+            ("/compact", true, false),
+            ("\u{2003}/CoMpAcT\u{a0}\n", true, false),
+            (" /NeW\t", false, true),
+            ("\u{a0}/ClEaR\u{2003}", false, true),
+            ("", false, false),
+            ("prefix /compact", false, false),
+            ("/compact now", false, false),
+            ("/compaçt", false, false),
+            ("/new thread", false, false),
+            ("/clearance", false, false),
+        ] {
+            assert_eq!(is_compact_command(text), compact, "{text:?}");
+            assert_eq!(is_session_reset_command(text), reset, "{text:?}");
+        }
+    }
 
     #[test]
     fn queue_candidates_keep_override_and_home_paths_lexical() {
