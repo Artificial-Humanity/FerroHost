@@ -95,6 +95,11 @@ impl TerminalLaunch for GrokTerminalAdapter {
     }
 }
 
+/// Render a live Grok context-window switch using the raw token count.
+pub fn context_window_command(tokens: u64) -> String {
+    format!("/context-window {tokens}")
+}
+
 /// Whether a normalized Grok screen shows an active response.
 pub fn screen_is_busy(normalized_screen: &str) -> bool {
     normalized_screen

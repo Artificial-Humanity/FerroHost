@@ -117,6 +117,17 @@ impl TerminalLaunch for ClaudeTerminalAdapter {
     }
 }
 
+/// Render the model switch for a live Claude terminal. The caller validates the model ID;
+/// any bracketed context tag is part of the ID and is preserved.
+pub fn model_command(model: &str) -> String {
+    format!("/model {model}")
+}
+
+/// Render the effort switch for a live Claude terminal using the supplied effort token.
+pub fn effort_command(effort: &str) -> String {
+    format!("/effort {effort}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
