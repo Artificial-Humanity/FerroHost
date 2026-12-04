@@ -72,6 +72,29 @@ pub enum RolloutRecord<'a> {
     ToolOutput(&'a Value),
 }
 
+/// Classify a native message after the caller has joined its text parts.
+/// Other roles are available for the caller's normal transcript handling.
+pub fn rollout_message_role(role: &str, joined_text: &str) -> Option<&'static str> {
+    match role {
+        "developer" => Some("system"),
+        "user" => {
+            let text = joined_text.trim_start();
+            if text.starts_with("# AGENTS.md instructions for ")
+                || text.starts_with("<environment_context>")
+                || text.starts_with("<INSTRUCTIONS>")
+                || text.starts_with("<permissions instructions>")
+            {
+                Some("system")
+            } else if text.starts_with("<user_shell_command>") {
+                Some("tool")
+            } else {
+                Some("user")
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Decode one rollout row. An unrecognized envelope returns `None`, so the
 /// caller can try its generic JSONL parser. Recognized envelopes stay consumed
 /// even if a payload is missing, malformed, or of an unsupported type.
@@ -136,6 +159,32 @@ fn response_item(payload: &Value) -> RolloutRecord<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rollout_message_roles_apply_only_to_exact_roles_and_leading_markers() {
+        for (role, text, expected) in [
+            ("developer", "<user_shell_command>", Some("system")),
+            ("Developer", "<user_shell_command>", None),
+            ("User", "<user_shell_command>", None),
+            ("user ", "<user_shell_command>", None),
+            ("assistant", "<INSTRUCTIONS>", None),
+            ("user", "# AGENTS.md instructions for /repo", Some("system")),
+            ("user", "# AGENTS.md instructions for", Some("user")),
+            ("user", "\u{2003}<environment_context>", Some("system")),
+            ("user", "\n<INSTRUCTIONS>text", Some("system")),
+            ("user", "<permissions instructions>", Some("system")),
+            ("user", "<instructions>quoted", Some("user")),
+            ("user", "quoted <INSTRUCTIONS>", Some("user")),
+            ("user", "\t<user_shell_command>out", Some("tool")),
+            ("user", "", Some("user")),
+        ] {
+            assert_eq!(
+                rollout_message_role(role, text),
+                expected,
+                "{role:?} {text:?}"
+            );
+        }
+    }
 
     #[test]
     fn identity_input_exposes_each_native_command_field_in_order() {
