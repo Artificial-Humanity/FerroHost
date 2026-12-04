@@ -4,8 +4,22 @@ use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 use crate::session_validation::validate_session_id;
 use crate::{CLAUDE_BINARY, REMOTE_CONTROL_ARG};
 
+const SESSION_ID_ARG: &str = "--session-id";
+const RESUME_ARG: &str = "--resume";
+
 /// Supported effort levels accepted by Claude.
 pub const CLAUDE_SUPPORTED_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// Read ordered session selector candidates from a NUL-delimited process command line.
+/// Skip undecodable tokens and preserve each nonempty candidate verbatim for evidence lookup.
+pub fn session_id_candidates_from_cmdline(cmdline: &[u8]) -> impl Iterator<Item = &str> {
+    let args = cmdline
+        .split(|&byte| byte == 0)
+        .filter_map(|arg| std::str::from_utf8(arg).ok());
+    args.clone().zip(args.skip(1)).filter_map(|(flag, value)| {
+        (matches!(flag, SESSION_ID_ARG | RESUME_ARG) && !value.is_empty()).then_some(value)
+    })
+}
 
 /// Split an optional trailing context-window tag such as `[1m]` or `[200k]` off a model ID.
 pub fn split_window_tag(id: &str) -> Option<(&str, &str)> {
@@ -228,7 +242,7 @@ fn render_args(
             prompt,
         } => {
             if let Some(session_id) = session_id {
-                args.extend(["--session-id".to_owned(), session_id.to_owned()]);
+                args.extend([SESSION_ID_ARG.to_owned(), session_id.to_owned()]);
             }
             (session_id.map(|_| persona), Some(prompt))
         }
@@ -236,7 +250,7 @@ fn render_args(
             session_id,
             persona,
         } => {
-            args.extend(["--resume".to_owned(), session_id.to_owned()]);
+            args.extend([RESUME_ARG.to_owned(), session_id.to_owned()]);
             (Some(persona), None)
         }
     };
@@ -253,4 +267,25 @@ fn render_args(
         args.push(positional_prompt_argument(prompt));
     }
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmdline_session_selectors_preserve_order_and_raw_candidates() {
+        let cmdline = b"claude\0--session-id\0\xff\0first\0--resume\0--session-id\0second\0--resume\0\0after-empty\0--resume=ignored\0--session-id\0 literal value \0--resume\0second\0--resume";
+        assert_eq!(
+            session_id_candidates_from_cmdline(cmdline).collect::<Vec<_>>(),
+            [
+                "first",
+                "--session-id",
+                "second",
+                " literal value ",
+                "second"
+            ]
+        );
+        assert_eq!(session_id_candidates_from_cmdline(b"").next(), None);
+    }
 }
