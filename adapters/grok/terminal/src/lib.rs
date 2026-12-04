@@ -1,5 +1,7 @@
 //! Native interactive launch and screen behavior for the Grok CLI.
 
+use std::ops::Range;
+
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 use ferrohost_contracts::{
     Adapter, Launch, LaunchSpec, ReadinessEvidence, Screen, ScreenActivityEvidence,
@@ -8,6 +10,9 @@ use ferrohost_contracts::{
 
 /// The text Grok Build prints when launching in an untrusted directory.
 pub const GROK_DIRECTORY_TRUST_PROMPT: &str = "Do you trust the contents of this directory";
+
+/// A native empty prompt row for an unframed composer.
+pub const EMPTY_COMPOSER_PROMPT_ROW: &str = "> ";
 
 static STARTUP_PROMPT_RULES: [StartupPromptRule; 1] = [StartupPromptRule {
     match_text: GROK_DIRECTORY_TRUST_PROMPT,
@@ -91,6 +96,32 @@ pub fn screen_is_busy(normalized_screen: &str) -> bool {
         .any(|line| matches!(line.trim(), "Thinking..." | "Thinking…"))
 }
 
+/// Whether the cursor is at an empty unframed prompt on the last nonblank row.
+pub fn ruleless_composer_is_empty(normalized_screen: &str, cursor: Option<(u16, u16)>) -> bool {
+    let Some((cursor_row, cursor_col)) = cursor else {
+        return false;
+    };
+    normalized_screen
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .last()
+        .is_some_and(|(row, line)| {
+            let prompt_col = line.chars().take_while(|c| c.is_whitespace()).count() + 1;
+            line.trim() == ">"
+                && usize::from(cursor_row) == row
+                && (prompt_col..=prompt_col + 1).contains(&usize::from(cursor_col))
+        })
+}
+
+/// Locate the last unframed prompt with a space after its glyph, including wrapped rows.
+pub fn ruleless_composer_range(rows: &[&str]) -> Option<Range<usize>> {
+    let prompt = rows
+        .iter()
+        .rposition(|row| row.trim_start().starts_with(EMPTY_COMPOSER_PROMPT_ROW))?;
+    Some(prompt..rows.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +154,21 @@ mod tests {
         assert!(screen_is_busy("Grok\nThinking…\n"));
         assert!(!screen_is_busy("Grok\n> Thinking...\n"));
         assert!(!screen_is_busy("Grok\nThinking... maybe\n"));
+    }
+
+    #[test]
+    fn ruleless_composer_distinguishes_cursor_emptiness_from_visible_input() {
+        let empty_screen = "old output\n\u{2003}\t>\t\n \n";
+        // The two leading whitespace characters count as two columns, even when multibyte.
+        for col in [3, 4] {
+            assert!(ruleless_composer_is_empty(empty_screen, Some((1, col))));
+        }
+        for cursor in [Some((1, 2)), Some((1, 5)), Some((2, 3)), None] {
+            assert!(!ruleless_composer_is_empty(empty_screen, cursor));
+        }
+        assert_eq!(ruleless_composer_range(&[">", "  >\t"]), None);
+        let rows = ["> prior", "\u{2003}> pasted", "  wrapped", ">", ""];
+        assert_eq!(ruleless_composer_range(&rows), Some(1..5));
     }
 
     #[test]
