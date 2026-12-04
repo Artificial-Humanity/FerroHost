@@ -106,6 +106,10 @@ impl std::fmt::Debug for AsyncHostClient {
     }
 }
 
+fn pty_spawn_unsupported(error: &HostError) -> bool {
+    matches!(error, HostError::Unsupported { .. }) || error.to_string().contains("Unsupported")
+}
+
 // Optional guard installed before wire test processes start. Production and other test
 // binaries never install it, including when Cargo unifies this feature.
 #[cfg(feature = "hub-test-isolation")]
@@ -613,6 +617,28 @@ impl AsyncHostClient {
         }
     }
 
+    /// Use a native PTY when preferred, with the reliable-pipe PTY encoding for
+    /// older hosts. The input kind is set for each request.
+    pub async fn spawn_terminal_session(
+        &mut self,
+        mut spec: crate::SpawnSpec,
+        prefer_pty: bool,
+    ) -> Result<(crate::StreamId, crate::ChildState), HostError> {
+        if prefer_pty {
+            spec.kind = crate::SpawnKind::Pty;
+            match self.spawn_pty_session(spec.clone(), None).await {
+                Ok(session) => return Ok(session),
+                Err(error) if pty_spawn_unsupported(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        const LEGACY_PTY_ENV: &str = "FL_HOST_PTY";
+        spec.kind = crate::SpawnKind::Pipe;
+        spec.env_allow.insert(LEGACY_PTY_ENV.into());
+        spec.env.insert(LEGACY_PTY_ENV.into(), "1".into());
+        self.spawn_reliable_session(spec).await
+    }
+
     pub async fn send_line(
         &mut self,
         stream: crate::StreamId,
@@ -982,6 +1008,15 @@ impl BlockingHostClient {
             .block_on(self.inner.spawn_pty_session(spec, pty))
     }
 
+    pub fn spawn_terminal_session(
+        &mut self,
+        spec: crate::SpawnSpec,
+        prefer_pty: bool,
+    ) -> Result<(crate::StreamId, crate::ChildState), HostError> {
+        self.runtime
+            .block_on(self.inner.spawn_terminal_session(spec, prefer_pty))
+    }
+
     pub fn claim_controller(
         &mut self,
         stream: crate::StreamId,
@@ -1267,7 +1302,7 @@ mod tests {
     use super::*;
     use crate::frame::{Frame, FrameKind, line_fragment, write_frame};
     use crate::types::{ChildExit, ControlEvent, HostEvent, SessionEpoch, SessionId};
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn write_one(bytes: &mut Vec<u8>, frame: &Frame) {
         write_frame(bytes, frame).unwrap();
@@ -1302,6 +1337,231 @@ mod tests {
         let (mut events, server) = memory_stream();
         events.client.mode = SessionMode::Rpc;
         (events.client, server)
+    }
+
+    async fn read_terminal_request(server: &mut tokio::io::DuplexStream) -> HostRequest {
+        let frame = auth::read_frame_async(server, Instant::now() + Duration::from_secs(2), false)
+            .await
+            .unwrap();
+        crate::decode_request_for_minor(1, &frame).unwrap()
+    }
+
+    async fn terminal_reply(server: &mut tokio::io::DuplexStream, response: HostResponse) {
+        send(
+            server,
+            &crate::encode_response_for_minor(1, &response).unwrap(),
+        )
+        .await;
+    }
+
+    async fn terminal_list_sentinel(server: &mut tokio::io::DuplexStream, id: crate::RequestId) {
+        assert_eq!(
+            read_terminal_request(server).await,
+            HostRequest::List { id }
+        );
+        terminal_reply(
+            server,
+            HostResponse::Listed {
+                id,
+                children: vec![],
+            },
+        )
+        .await;
+    }
+
+    fn terminal_spec() -> crate::SpawnSpec {
+        crate::SpawnSpec {
+            session: SessionId::new("terminal").unwrap(),
+            kind: crate::SpawnKind::Pipe,
+            argv: vec!["vendor".into(), "hello world".into()],
+            cwd: "agent workspace".into(),
+            env: [("TERM".into(), "dumb".into())].into(),
+            env_allow: ["TERM".into(), "LANG".into()].into(),
+        }
+    }
+
+    #[test]
+    fn terminal_fallback_preserves_typed_and_case_sensitive_legacy_errors() {
+        assert!(pty_spawn_unsupported(&HostError::Unsupported {
+            subject: "pty",
+        }));
+        assert!(pty_spawn_unsupported(&HostError::Protocol(
+            "spawn_pty_session refused: Refused { code: UnsupportedSchema }".into(),
+        )));
+        assert!(!pty_spawn_unsupported(&HostError::Protocol(
+            "unsupported".into(),
+        )));
+        assert!(!pty_spawn_unsupported(&HostError::Auth));
+    }
+
+    #[tokio::test]
+    async fn terminal_spawn_preserves_the_wire_sequence_and_specs() {
+        use crate::{ExtensionRefusal as F, ExtensionResponse as S, SessionMode as M, SpawnKind};
+
+        let cases: [(bool, Option<F>, &[M]); 4] = [
+            (true, None, &[M::Pty]),
+            (true, Some(F::Unsupported), &[M::Pty, M::ReliablePipe]),
+            (true, Some(F::UnsupportedSchema), &[M::Pty, M::ReliablePipe]),
+            (false, None, &[M::ReliablePipe]),
+        ];
+        for (prefer_pty, pty_refusal, modes) in cases {
+            let (mut client, mut server) = memory_rpc();
+            client.minor = 1;
+            let mut spec = terminal_spec();
+            if prefer_pty {
+                spec.env.insert("FL_HOST_PTY".into(), "old".into());
+                spec.env_allow.insert("FL_HOST_PTY".into());
+            }
+            let stream = crate::StreamId {
+                host: crate::HostInstance::new([5; 16]),
+                session: spec.session.clone(),
+                epoch: SessionEpoch(8),
+            };
+            let child = crate::ChildState::Running(crate::ChildRecord {
+                session: stream.session.clone(),
+                session_epoch: stream.epoch,
+                kind: if modes.last() == Some(&M::Pty) {
+                    SpawnKind::Pty
+                } else {
+                    SpawnKind::Pipe
+                },
+                pid: 123,
+                input: crate::InputState::Writable,
+                started_at_ms: 100,
+                exit: None,
+                consumer_stalled: false,
+            });
+            let caller = async {
+                assert_eq!(
+                    client
+                        .spawn_terminal_session(spec.clone(), prefer_pty)
+                        .await
+                        .unwrap(),
+                    (stream.clone(), child.clone()),
+                );
+                assert_eq!(client.list_legacy_children().await.unwrap(), Some(vec![]));
+            };
+            let daemon = async {
+                for (index, mode) in modes.iter().copied().enumerate() {
+                    let mut expected = spec.clone();
+                    if mode == M::Pty {
+                        expected.kind = SpawnKind::Pty;
+                    } else {
+                        expected.env.insert("FL_HOST_PTY".into(), "1".into());
+                        expected.env_allow.insert("FL_HOST_PTY".into());
+                    }
+                    let id = crate::RequestId(index as u64 + 1);
+                    assert_eq!(
+                        read_terminal_request(&mut server).await,
+                        HostRequest::Extended {
+                            id,
+                            request: crate::ExtensionRequest::SpawnSession {
+                                spec: expected,
+                                mode,
+                                pty: None,
+                            },
+                        },
+                    );
+                    let response = match (mode, pty_refusal) {
+                        (M::Pty, Some(code)) => S::Refused { code },
+                        _ => S::Session {
+                            stream: stream.clone(),
+                            state: child.clone(),
+                        },
+                    };
+                    terminal_reply(&mut server, HostResponse::Extended { id, response }).await;
+                }
+                terminal_list_sentinel(&mut server, crate::RequestId(modes.len() as u64 + 1)).await;
+            };
+            tokio::join!(caller, daemon);
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_spawn_keeps_resource_limit_diagnostics_without_retrying() {
+        use crate::{ExtensionRequest as R, ExtensionResponse as S, SessionMode as M};
+
+        let (mut client, mut server) = memory_rpc();
+        client.minor = 1;
+        let caller = async {
+            let error = client
+                .spawn_terminal_session(terminal_spec(), true)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, HostError::Protocol(message)
+                if message.contains("PTY operation refused (ResourceLimit)")
+                    && message.contains("usage/limit unavailable on this host")));
+            assert_eq!(client.list_legacy_children().await.unwrap(), Some(vec![]));
+        };
+        let daemon = async {
+            let host = crate::HostInstance::new([6; 16]);
+            let mut spec = terminal_spec();
+            spec.kind = crate::SpawnKind::Pty;
+            for (index, (request, response)) in [
+                (
+                    R::SpawnSession {
+                        spec,
+                        mode: M::Pty,
+                        pty: None,
+                    },
+                    S::Refused {
+                        code: crate::ExtensionRefusal::ResourceLimit,
+                    },
+                ),
+                (
+                    R::Capabilities,
+                    S::Capabilities {
+                        host,
+                        features: 0,
+                        limits: Default::default(),
+                    },
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = crate::RequestId(index as u64 + 1);
+                assert_eq!(
+                    read_terminal_request(&mut server).await,
+                    HostRequest::Extended { id, request }
+                );
+                terminal_reply(&mut server, HostResponse::Extended { id, response }).await;
+            }
+            terminal_list_sentinel(&mut server, crate::RequestId(3)).await;
+        };
+        tokio::join!(caller, daemon);
+    }
+
+    #[tokio::test]
+    async fn terminal_spawn_does_not_retry_after_losing_the_response() {
+        let (mut client, mut server) = memory_rpc();
+        client.minor = 1;
+        let caller = async move {
+            let error = client
+                .spawn_terminal_session(terminal_spec(), true)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, HostError::Io(_)));
+        };
+        let daemon = async {
+            let mut spec = terminal_spec();
+            spec.kind = crate::SpawnKind::Pty;
+            assert_eq!(
+                read_terminal_request(&mut server).await,
+                HostRequest::Extended {
+                    id: crate::RequestId(1),
+                    request: crate::ExtensionRequest::SpawnSession {
+                        spec,
+                        mode: crate::SessionMode::Pty,
+                        pty: None,
+                    },
+                },
+            );
+            server.shutdown().await.unwrap();
+            let mut byte = [0];
+            assert_eq!(server.read(&mut byte).await.unwrap(), 0);
+        };
+        tokio::join!(caller, daemon);
     }
 
     #[tokio::test]
