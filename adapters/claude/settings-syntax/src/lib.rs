@@ -21,6 +21,9 @@ pub const PERMISSION_SUPPORT: NativePermissionSupport =
 /// Claude's project-local settings path relative to the workspace root.
 pub const WORKSPACE_LOCAL_SETTINGS_PATH: &str = ".claude/settings.local.json";
 
+/// Claude Code's skill directory relative to the user's home.
+pub const HOME_SKILLS_DIR: &str = ".claude/skills";
+
 /// Workspace globs for Claude's settings files.
 pub const PROTECTED_SETTINGS_GLOBS: &[&str] =
     &[".claude/settings.json", WORKSPACE_LOCAL_SETTINGS_PATH];

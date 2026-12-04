@@ -10,6 +10,9 @@ const CONFIG_HOME_DIR: &str = ".codex";
 /// Codex's configuration file name within its configuration directory.
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 
+/// Codex's default skill directory relative to the user's home.
+pub const HOME_SKILLS_DIR: &str = ".codex/skills";
+
 /// Codex's configuration directory under a caller-selected home.
 pub fn default_config_home(home: &Path) -> PathBuf {
     home.join(CONFIG_HOME_DIR)
