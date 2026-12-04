@@ -1118,6 +1118,22 @@ impl BlockingHostClient {
             .block_on(self.inner.resize_session(stream, lease, cols, rows))
     }
 
+    /// Capture the selected PTY's rendered screen when available.
+    /// If there is no PTY stream or rendering fails, return raw output with the caller's byte cap.
+    pub fn capture_rendered_or_raw(
+        &mut self,
+        pty_stream: Option<crate::StreamId>,
+        session: crate::SessionId,
+        max_bytes: u32,
+    ) -> Result<String, HostError> {
+        if let Some(stream) = pty_stream
+            && let Ok(screen) = self.capture_rendered(stream)
+        {
+            return Ok(screen.contents);
+        }
+        self.capture_output(session, max_bytes)
+    }
+
     pub fn capture_output(
         &mut self,
         session: crate::SessionId,
@@ -1365,6 +1381,103 @@ mod tests {
         let (mut events, server) = memory_stream();
         events.client.mode = SessionMode::Rpc;
         (events.client, server)
+    }
+
+    #[test]
+    fn blocking_capture_falls_back_only_when_rendering_is_missing_or_refused() {
+        use crate::{ExtensionRefusal, ExtensionRequest, ExtensionResponse, StreamId};
+
+        let (mut inner, mut server) = memory_rpc();
+        inner.minor = 1;
+        inner.extension_features = Some(crate::RENDERED_PTY_FEATURE);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut client = BlockingHostClient { inner, runtime };
+
+        let session = SessionId::new("capture").unwrap();
+        let stream = StreamId {
+            host: crate::HostInstance::new([0; 16]),
+            session: session.clone(),
+            epoch: SessionEpoch(2),
+        };
+        let rendered_request = ExtensionRequest::CaptureRendered {
+            stream: stream.clone(),
+        };
+        let empty_screen = crate::RenderedScreen {
+            schema: 1,
+            stream: stream.clone(),
+            contents: String::new(),
+            cursor_row: 0,
+            cursor_col: 0,
+            rows: 24,
+            cols: 80,
+            generation: 1,
+            output_seq: 0,
+            output_bytes: 0,
+        };
+        let exchanges = [
+            (
+                rendered_request.clone(),
+                ExtensionResponse::RenderedCapture {
+                    screen: empty_screen,
+                },
+            ),
+            (
+                rendered_request,
+                ExtensionResponse::Refused {
+                    code: ExtensionRefusal::ProjectionUnavailable,
+                },
+            ),
+            (
+                ExtensionRequest::CaptureOutput {
+                    session: session.clone(),
+                    max_bytes: 19,
+                },
+                ExtensionResponse::CapturedOutput {
+                    text: "fallback".into(),
+                },
+            ),
+            (
+                ExtensionRequest::CaptureOutput {
+                    session: session.clone(),
+                    max_bytes: 23,
+                },
+                ExtensionResponse::Refused {
+                    code: ExtensionRefusal::WrongMode,
+                },
+            ),
+        ];
+        let daemon = client.runtime.spawn(async move {
+            for (expected, response) in exchanges {
+                let HostRequest::Extended { id, request } =
+                    read_terminal_request(&mut server).await
+                else {
+                    panic!("extended capture request required");
+                };
+                assert_eq!(request, expected);
+                terminal_reply(&mut server, HostResponse::Extended { id, response }).await;
+            }
+        });
+
+        assert_eq!(
+            client
+                .capture_rendered_or_raw(Some(stream.clone()), session.clone(), 7)
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            client
+                .capture_rendered_or_raw(Some(stream), session.clone(), 19)
+                .unwrap(),
+            "fallback"
+        );
+        assert!(matches!(
+            client.capture_rendered_or_raw(None, session, 23),
+            Err(HostError::Protocol(detail)) if detail == "capture_output refused: Refused { code: WrongMode }"
+        ));
+        client.runtime.block_on(daemon).unwrap();
     }
 
     async fn read_terminal_request(server: &mut tokio::io::DuplexStream) -> HostRequest {
