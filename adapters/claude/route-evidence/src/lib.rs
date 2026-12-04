@@ -67,6 +67,46 @@ pub fn usage_transcript_stem(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str()
 }
 
+/// Read the raw parent candidate from the nearest Claude subagent directory.
+/// The caller validates the returned ID.
+pub fn usage_subagent_parent_candidate<'a>(session_id: &str, path: &'a Path) -> Option<&'a str> {
+    if !session_id.starts_with("agent-") {
+        return None;
+    }
+    let subagents = path
+        .parent()?
+        .ancestors()
+        .find(|p| p.file_name().and_then(|name| name.to_str()) == Some("subagents"))?;
+    subagents.parent()?.file_name()?.to_str()
+}
+
+/// Native timestamp evidence for a structurally attributed usage transcript.
+#[derive(Debug, PartialEq)]
+pub struct UsageSubagentRecord {
+    pub timestamp: Option<Value>,
+}
+
+/// Decode the first record when available. An explicit string session ID that
+/// differs from the raw parent invalidates attribution.
+pub fn usage_subagent_first_record(
+    first_line: Option<&[u8]>,
+    parent: &str,
+) -> Option<UsageSubagentRecord> {
+    let mut record = first_line.and_then(|line| serde_json::from_slice::<Value>(line).ok());
+    if record
+        .as_ref()
+        .and_then(session_id)
+        .is_some_and(|reported| reported != parent)
+    {
+        return None;
+    }
+    let timestamp = record
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|fields| fields.remove("timestamp"));
+    Some(UsageSubagentRecord { timestamp })
+}
+
 /// Return the default native sessions directory without resolving the path.
 pub fn sessions_root(home: &Path) -> PathBuf {
     default_data_dir(home).join("sessions")
@@ -348,6 +388,77 @@ mod tests {
             ("p/id.JSONL", None),
         ] {
             assert_eq!(usage_transcript_stem(Path::new(path)), stem);
+        }
+    }
+
+    #[test]
+    fn usage_subagent_parent_candidate_uses_nearest_directory_and_supplied_id() {
+        let raw = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+        let direct = Path::new(raw).join("subagents/ordinary.jsonl");
+        assert_eq!(
+            usage_subagent_parent_candidate("agent-x", &direct),
+            Some(raw)
+        );
+        assert_eq!(usage_subagent_parent_candidate("Agent-x", &direct), None);
+
+        let nested = Path::new(raw).join("subagents/inner/subagents/workflows/w/agent-x.jsonl");
+        assert_eq!(
+            usage_subagent_parent_candidate("agent-x", &nested),
+            Some("inner")
+        );
+        assert_eq!(usage_subagent_parent_candidate("ordinary", &nested), None);
+        assert_eq!(
+            usage_subagent_parent_candidate("agent-x", Path::new("subagents/agent-x.jsonl")),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn usage_subagent_parent_candidate_does_not_fall_back_past_non_utf8_parent() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new("outer/subagents")
+            .join(OsStr::from_bytes(b"\xff"))
+            .join("subagents/agent-x.jsonl");
+        assert_eq!(usage_subagent_parent_candidate("agent-x", &path), None);
+    }
+
+    #[test]
+    fn usage_subagent_first_record_keeps_structural_attribution_without_native_evidence() {
+        let unavailable: [Option<&[u8]>; 5] =
+            [None, Some(b""), Some(b"{"), Some(b"[{}]"), Some(b"\xff")];
+        for line in unavailable {
+            assert_eq!(
+                usage_subagent_first_record(line, "parent"),
+                Some(UsageSubagentRecord { timestamp: None })
+            );
+        }
+        for (line, timestamp) in [
+            (r#"{"timestamp":null}"#, Value::Null),
+            (r#"{"sessionId":42,"timestamp":7}"#, Value::from(7)),
+            (
+                r#"{"sessionId":"parent","timestamp":" 2026-11-10T12:30:00Z "}"#,
+                Value::from(" 2026-11-10T12:30:00Z "),
+            ),
+        ] {
+            assert_eq!(
+                usage_subagent_first_record(Some(line.as_bytes()), "parent"),
+                Some(UsageSubagentRecord {
+                    timestamp: Some(timestamp),
+                })
+            );
+        }
+        for line in [
+            r#"{"sessionId":""}"#,
+            r#"{"sessionId":"Parent"}"#,
+            r#"{"sessionId":"parent "}"#,
+        ] {
+            assert_eq!(
+                usage_subagent_first_record(Some(line.as_bytes()), "parent"),
+                None
+            );
         }
     }
 }
