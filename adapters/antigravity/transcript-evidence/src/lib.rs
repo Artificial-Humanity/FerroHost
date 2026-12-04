@@ -1,5 +1,7 @@
 //! Native Antigravity transcript text, hydration, step-index, and usage evidence.
 
+use std::{fs, path::Path};
+
 use serde_json::Value;
 
 mod hydration;
@@ -139,6 +141,20 @@ pub fn reset_transcript_content(raw: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// Rewind the selected compact and full transcripts after a successful cascade reset.
+/// Check compact first, following symlinks to files. Stop on the first read or write error.
+pub fn rewind_transcript_files(compact: &Path, full: &Path) -> Result<(), String> {
+    for path in [compact, full] {
+        if path.is_file() {
+            let raw = fs::read_to_string(path)
+                .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+            fs::write(path, reset_transcript_content(&raw))
+                .map_err(|err| format!("failed to truncate {}: {err}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 pub struct UsageEvidence<'a> {

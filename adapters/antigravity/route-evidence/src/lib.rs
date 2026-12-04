@@ -210,6 +210,20 @@ pub fn usage_compact_transcript_session_id<'a>(root: &Path, path: &'a Path) -> O
         .to_str()
 }
 
+/// Validate the raw conversation ID before using it as a control target.
+pub fn validate_conversation_id(conversation_id: &str) -> Result<(), String> {
+    if conversation_id.is_empty()
+        || conversation_id.contains(['/', '\\', '\0'])
+        || conversation_id.contains("..")
+        || conversation_id.trim() == "."
+    {
+        return Err(format!(
+            "antigravity conversation id `{conversation_id}` is not a single directory name"
+        ));
+    }
+    Ok(())
+}
+
 /// Build the compact transcript path from the raw conversation ID.
 pub fn compact_transcript_path(home: &Path, conversation_id: &str) -> PathBuf {
     // Keep the component-wise joins so the reported path uses native separators.
@@ -261,6 +275,19 @@ pub fn is_cli_basename(basename: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_conversation_id_preserves_control_target_grammar() {
+        for id in ["", ".", " . ", "..", "a..b", "a/b", "a\\b", "a\0b"] {
+            assert_eq!(
+                validate_conversation_id(id).unwrap_err(),
+                format!("antigravity conversation id `{id}` is not a single directory name")
+            );
+        }
+        for id in ["conv-1", "a.b", "résumé", " conv-1 ", " "] {
+            assert!(validate_conversation_id(id).is_ok(), "{id:?}");
+        }
+    }
 
     #[test]
     fn subagent_evidence_only_checks_the_first_nonblank_record() {
