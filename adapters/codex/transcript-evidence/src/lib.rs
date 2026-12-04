@@ -40,6 +40,27 @@ impl<'a> ResponseItem<'a> {
             _ => None,
         }
     }
+
+    /// Project native identity evidence using the caller's content and command text readers.
+    pub fn identity_text(
+        &self,
+        read_content: impl FnOnce(&Value) -> Option<String>,
+        mut push_command_text: impl FnMut(&mut Vec<String>, &Value),
+    ) -> Option<String> {
+        match self.identity_input()? {
+            IdentityInput::UserMessage(content) => {
+                let text = read_content(content)?;
+                (rollout_message_role("user", &text) == Some("user")).then_some(text)
+            }
+            IdentityInput::ToolInput(fields) => {
+                let mut parts = Vec::new();
+                for field in fields.into_iter().flatten() {
+                    push_command_text(&mut parts, field);
+                }
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+        }
+    }
 }
 
 /// Whether a kind names native tool output, regardless of the payload contents.
@@ -210,5 +231,62 @@ mod tests {
                 Some(&json!([false, 7]))
             ]
         );
+    }
+
+    #[test]
+    fn identity_text_projects_native_fields_before_filtering_and_joining() {
+        let message = json!({
+            "type": "response_item",
+            "payload": {"type": "message", "role": "user", "content": ["raw content"]}
+        });
+        let item = ResponseItem::from_row(&message).unwrap();
+        for (projected, expected) in [
+            (Some("\u{2003}<user_shell_command>output"), None),
+            (
+                Some("quoted <user_shell_command>output"),
+                Some("quoted <user_shell_command>output"),
+            ),
+            (Some(""), Some("")),
+            (None, None),
+        ] {
+            let text = item.identity_text(
+                |content| {
+                    assert_eq!(content, &json!(["raw content"]));
+                    projected.map(str::to_owned)
+                },
+                |_, _| panic!("user content must not use the command reader"),
+            );
+            assert_eq!(text.as_deref(), expected);
+        }
+
+        let command = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "input": null,
+                "args": {"command": "first"},
+                "command": ["second"]
+            }
+        });
+        let item = ResponseItem::from_row(&command).unwrap();
+        let mut fields = Vec::new();
+        let text = item.identity_text(
+            |_| panic!("command fields must not use the content reader"),
+            |parts, field| {
+                fields.push(field.clone());
+                if !field.is_null() {
+                    parts.push(field.to_string());
+                }
+            },
+        );
+        assert_eq!(
+            fields,
+            [Value::Null, json!({"command": "first"}), json!(["second"])]
+        );
+        assert_eq!(
+            text.as_deref(),
+            Some("{\"command\":\"first\"}\n[\"second\"]")
+        );
+        assert_eq!(item.identity_text(|_| None, |_, _| {}), None);
     }
 }
