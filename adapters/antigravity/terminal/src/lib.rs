@@ -5,7 +5,9 @@ use ferrohost_antigravity_model_evidence::{
 };
 use ferrohost_antigravity_route_evidence::{AGY_BINARY, VENDOR_ID};
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, StartupPromptRule, TerminalLaunch};
+use ferrohost_contracts::{
+    Adapter, ComposerGeometry, Launch, LaunchSpec, Screen, StartupPromptRule, TerminalLaunch,
+};
 
 /// The text Antigravity prints when launching in an untrusted workspace directory.
 pub const AGY_PROJECT_TRUST_PROMPT: &str = "Do you trust the contents of this project?";
@@ -19,6 +21,11 @@ static STARTUP_PROMPT_RULES: [StartupPromptRule; 1] = [StartupPromptRule {
 /// Native launch and startup screen behavior for the interactive `agy` CLI.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AntigravityTerminalAdapter;
+
+impl AntigravityTerminalAdapter {
+    /// Native geometry used to locate the terminal composer.
+    pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::RuleDelimited;
+}
 
 impl Adapter for AntigravityTerminalAdapter {
     fn vendor_id(&self) -> &'static str {

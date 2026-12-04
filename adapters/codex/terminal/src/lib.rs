@@ -1,7 +1,9 @@
 //! Native Codex terminal launch, delivery syntax, and screen evidence.
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{Adapter, Launch, LaunchSpec, ReadinessEvidence, Screen, TerminalLaunch};
+use ferrohost_contracts::{
+    Adapter, ComposerGeometry, Launch, LaunchSpec, ReadinessEvidence, Screen, TerminalLaunch,
+};
 
 pub mod delivery;
 pub mod screen;
@@ -43,6 +45,11 @@ pub fn extend_launch_options(
 /// Native launch behavior for the interactive `codex` CLI.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CodexTerminalAdapter;
+
+impl CodexTerminalAdapter {
+    /// Native geometry used to locate the terminal composer.
+    pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::PromptBeforeFooter;
+}
 
 impl Adapter for CodexTerminalAdapter {
     fn vendor_id(&self) -> &'static str {

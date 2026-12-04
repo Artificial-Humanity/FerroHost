@@ -2,8 +2,8 @@
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
 use ferrohost_contracts::{
-    Adapter, Launch, LaunchSpec, Posture, ReadinessEvidence, Screen, ScreenBlockerEvidence,
-    TerminalLaunch,
+    Adapter, ComposerGeometry, Launch, LaunchSpec, Posture, ReadinessEvidence, Screen,
+    ScreenBlockerEvidence, TerminalLaunch,
 };
 
 /// The environment entry that suppresses the native launcher's background updater.
@@ -26,6 +26,11 @@ pub const TIER_ORDER: [&str; 8] = [
 /// Native launch behavior for the interactive `muse` CLI.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MuseTerminalAdapter;
+
+impl MuseTerminalAdapter {
+    /// Native geometry used to locate the terminal composer.
+    pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::RuleDelimited;
+}
 
 impl Adapter for MuseTerminalAdapter {
     fn vendor_id(&self) -> &'static str {
