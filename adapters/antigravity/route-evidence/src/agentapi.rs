@@ -2,11 +2,45 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{
-    AGENTAPI_EXE_ENV, CONVERSATION_ID_ENV, CSRF_TOKEN_ENV, LS_ADDRESS_ENV, loopback_ls_port,
+    AGENTAPI_EXE_ENV, AGY_BINARY, CONVERSATION_ID_ENV, CSRF_TOKEN_ENV, LS_ADDRESS_ENV,
+    loopback_ls_port,
 };
+
+/// A configured Antigravity executable path is usable when it points to a file
+/// and its UTF-8 basename does not end in `.old`.
+pub fn agy_exe_is_usable(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    !name.ends_with(".old") && path.is_file()
+}
+
+/// Pick an Antigravity `agentapi` binary.
+///
+/// `configured` (the route) wins when it is usable. Then `env_exe`
+/// (`ANTIGRAVITY_AGENTAPI_EXE`) when that path is usable. Then
+/// `$HOME/.local/bin/agy` when that file exists. Otherwise the bare `agy`
+/// command name, which the caller resolves through `PATH`.
+pub fn resolve_agy_exe(
+    configured: Option<&Path>,
+    env_exe: Option<&Path>,
+    home: Option<&Path>,
+) -> PathBuf {
+    if let Some(path) = configured.filter(|path| agy_exe_is_usable(path)) {
+        return path.to_path_buf();
+    }
+    if let Some(path) = env_exe.filter(|path| agy_exe_is_usable(path)) {
+        return path.to_path_buf();
+    }
+    if let Some(home) = home {
+        let local = home.join(".local").join("bin").join(AGY_BINARY);
+        if local.is_file() {
+            return local;
+        }
+    }
+    PathBuf::from(AGY_BINARY)
+}
 
 /// Report label for a failed send process.
 pub const SEND_MESSAGE_LABEL: &str = "agy send-message";
