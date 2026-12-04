@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "adapters/allowance-window-evidence",
     "adapters/antigravity",
     "adapters/antigravity/attempt",
     "adapters/antigravity/connect-rpc",

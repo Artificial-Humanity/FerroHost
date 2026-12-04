@@ -278,6 +278,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrohost-allowance-window-evidence"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ferrohost-anthropic-messages"
 version = "0.1.0"
 dependencies = [
