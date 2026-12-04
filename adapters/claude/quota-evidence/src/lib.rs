@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+mod oauth;
+
+pub use oauth::probe_oauth;
+
 pub const AUTH_STATUS_ARGS: &[&str] = &["auth", "status", "--json"];
 
 pub fn local_account_path(home: &Path) -> PathBuf {
