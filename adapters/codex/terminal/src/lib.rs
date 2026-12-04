@@ -49,6 +49,9 @@ pub struct CodexTerminalAdapter;
 impl CodexTerminalAdapter {
     /// Native geometry used to locate the terminal composer.
     pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::PromptBeforeFooter;
+
+    /// Whether the composer expects bracketed paste for inserted text.
+    pub const COMPOSER_PASTE_BRACKETED: bool = true;
 }
 
 impl Adapter for CodexTerminalAdapter {

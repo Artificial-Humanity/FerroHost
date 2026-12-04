@@ -31,6 +31,12 @@ impl MuseTerminalAdapter {
     /// Native geometry used to locate the terminal composer.
     pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::RuleDelimited;
 
+    /// Whether the composer expects bracketed paste for inserted text.
+    pub const COMPOSER_PASTE_BRACKETED: bool = false;
+
+    /// Rows that represent an empty composer between the surrounding rules.
+    pub const EMPTY_COMPOSER_ROWS: &[&str] = &["❯ "];
+
     /// Whether a raw terminal line contains the opening of a native paste marker.
     pub fn contains_paste_marker(line: &str) -> bool {
         line.contains(PASTE_MARKER_OPEN)
