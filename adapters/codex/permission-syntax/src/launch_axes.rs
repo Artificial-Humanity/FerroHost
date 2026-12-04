@@ -15,6 +15,19 @@ impl ApprovalPolicy {
         }
     }
 
+    /// Recognize either native flag spelling for this policy in launch arguments.
+    pub fn appears_in_args(self, args: &[String]) -> bool {
+        let [short_flag, value] = self.args();
+        args.windows(2).any(|pair| {
+            (pair[0] == short_flag || pair[0] == "--ask-for-approval") && pair[1] == value
+        })
+    }
+
+    /// Recognize the exact receipt emitted by the native renderer.
+    pub fn matches_receipt(self, receipt: &str) -> bool {
+        receipt.split_once(' ') == Some((self.args()[0], self.as_str()))
+    }
+
     const fn args(self) -> [&'static str; 2] {
         ["-a", self.as_str()]
     }
@@ -95,6 +108,36 @@ impl LaunchAxes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_arguments_accept_both_flags_but_receipts_use_the_short_form() {
+        let policy = ApprovalPolicy::Untrusted;
+        for flag in ["-a", "--ask-for-approval"] {
+            assert!(
+                policy.appears_in_args(&["before", flag, "untrusted", "after"].map(str::to_owned))
+            );
+        }
+        for args in [
+            &["--ask-for-approval=untrusted"][..],
+            &["-a"],
+            &["-a", "Untrusted"],
+            &["--ask-for-approval", "never"],
+            &["x-a", "untrusted"],
+            &["-a", " untrusted"],
+        ] {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            assert!(!policy.appears_in_args(&args), "{args:?}");
+        }
+        assert!(policy.matches_receipt("-a untrusted"));
+        for form in [
+            "--ask-for-approval untrusted",
+            "-a  untrusted",
+            "-a untrusted ",
+            "-a never",
+        ] {
+            assert!(!policy.matches_receipt(form), "{form:?}");
+        }
+    }
 
     #[test]
     fn native_vendor_review_requires_both_eligible_axes() {

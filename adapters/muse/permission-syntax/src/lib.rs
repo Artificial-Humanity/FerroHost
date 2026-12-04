@@ -207,6 +207,11 @@ pub enum NetworkMode {
 }
 
 impl NetworkMode {
+    /// Recognize the exact receipt emitted for this mode.
+    pub fn matches_receipt(self, receipt: &str) -> bool {
+        receipt.split_once(' ') == Some((SANDBOX_NETWORK, self.value()))
+    }
+
     const fn value(self) -> &'static str {
         match self {
             Self::Restricted => "restricted",
@@ -326,6 +331,7 @@ mod tests {
         ] {
             assert_eq!(mode.args(), ["--sandbox-network", expected]);
             assert_eq!(mode.receipt(), format!("--sandbox-network {expected}"));
+            assert!(mode.matches_receipt(&mode.receipt()));
         }
     }
 
