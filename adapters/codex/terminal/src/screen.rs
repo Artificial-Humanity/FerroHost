@@ -82,6 +82,26 @@ pub fn composer_is_empty(rows: &[&str]) -> bool {
     })
 }
 
+/// The state of the Codex composer in a normalized terminal capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposerState {
+    Empty,
+    Occupied,
+    Unlocatable,
+}
+
+/// Locate and classify the composer in normalized rows.
+pub fn composer_state(rows: &[&str]) -> ComposerState {
+    let Some(composer) = composer_range(rows) else {
+        return ComposerState::Unlocatable;
+    };
+    if composer_is_empty(&rows[composer]) {
+        ComposerState::Empty
+    } else {
+        ComposerState::Occupied
+    }
+}
+
 /// Whether any of the supplied status rows show Codex working.
 pub fn has_busy_status(rows: &[&str]) -> bool {
     rows.iter().any(|row| {
@@ -131,9 +151,15 @@ mod tests {
         assert_eq!(range, 2..4);
         assert!(composer_is_empty(&rows[range]));
         assert!(!composer_is_empty(&[rows[2], "  /model"]));
+        assert_eq!(composer_state(&rows), ComposerState::Empty);
+
+        let mut occupied = rows;
+        occupied[2] = "  › /model";
+        assert_eq!(composer_state(&occupied), ComposerState::Occupied);
 
         let mut joined = rows;
         joined[3] = "  draft continuation";
         assert_eq!(composer_range(&joined), None);
+        assert_eq!(composer_state(&joined), ComposerState::Unlocatable);
     }
 }

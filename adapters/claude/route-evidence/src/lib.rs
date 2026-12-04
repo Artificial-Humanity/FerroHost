@@ -136,6 +136,26 @@ pub fn session_status(record: &Value) -> Option<&str> {
     record.get("status")?.as_str()
 }
 
+/// Activity reported by a Claude session record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionActivity {
+    Idle,
+    Shell,
+    Busy,
+    Other,
+}
+
+/// Classify a nonempty session status after trimming and ASCII case folding.
+pub fn session_activity(record: &Value) -> Option<SessionActivity> {
+    match session_status(record)?.trim() {
+        "" => None,
+        status if status.eq_ignore_ascii_case("idle") => Some(SessionActivity::Idle),
+        status if status.eq_ignore_ascii_case("shell") => Some(SessionActivity::Shell),
+        status if status.eq_ignore_ascii_case("busy") => Some(SessionActivity::Busy),
+        _ => Some(SessionActivity::Other),
+    }
+}
+
 /// Take the final dot-separated component of the trimmed reported tmux target.
 pub fn reported_tmux_pane(record: &Value) -> Option<&str> {
     session_tmux(record)?.trim().rsplit('.').next()
@@ -285,6 +305,7 @@ mod tests {
         assert_eq!(session_tmux(&record), Some("  main:@1.%legacy-pane  "));
         assert_eq!(reported_tmux_pane(&record), Some("%legacy-pane"));
         assert_eq!(session_status(&record), Some("  SHELL  "));
+        assert_eq!(session_activity(&record), Some(SessionActivity::Shell));
         assert_eq!(session_id(&serde_json::json!({"sessionId": 42})), None);
         assert_eq!(messaging_socket_path(&Value::Null), None);
     }
