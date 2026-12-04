@@ -4,6 +4,10 @@
 
 use crate::adapter::Adapter;
 
+mod terminal_capture;
+
+pub use terminal_capture::{ansi_stream_styles_ghost_text, normalize_terminal_screen};
+
 /// Interactive startup modal or trust prompt that the host supervisor dismisses or accepts on
 /// first launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
