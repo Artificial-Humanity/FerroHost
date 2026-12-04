@@ -49,9 +49,10 @@ pub use doctor::{
 pub use error::VendorAdapterError;
 pub use identity::AdapterIdentityBinding;
 pub use launch::{
-    AttachOrResumeRequest, ConfigEffectiveScope, Launch, LaunchPrerequisiteRefusal,
-    LaunchSignInIssue, LaunchSpec, TerminalLaunch, VendorConfigSpec, VendorDaemonLaunchEvidence,
-    VendorLaunchOptions, VendorLaunchPlan, VendorLaunchRequest,
+    AttachOrResumeRequest, ConfigEffectiveScope, HostedPermissionFallback, Launch,
+    LaunchPrerequisiteRefusal, LaunchSignInIssue, LaunchSpec, TerminalLaunch, VendorConfigSpec,
+    VendorDaemonLaunchEvidence, VendorHostAdapter, VendorLaunchOptions, VendorLaunchPlan,
+    VendorLaunchRequest, resolve_hosted_permission_args,
 };
 pub use mcp::{Mcp, McpConfig, McpConfigValue, McpEnvValue, McpHeaderValue, McpServer};
 pub use mcp_target::{McpProjectLayout, McpProjectTarget};

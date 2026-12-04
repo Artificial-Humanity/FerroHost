@@ -14,6 +14,7 @@ use crate::error::VendorAdapterError;
 use crate::identity::AdapterIdentityBinding;
 use crate::permissions::{AutoApproval, Posture};
 use crate::screen::Screen;
+use crate::session::Session;
 
 fn default_remote_control() -> bool {
     true
@@ -242,7 +243,7 @@ impl Default for VendorLaunchOptions {
 /// vendor CLI.
 ///
 /// FerroLoop has two launch tiers in phase 1 (#635), and both implement this contract. The Hub
-/// asks the host tier (`fl_core::VendorHostAdapter`) for a [`VendorLaunchPlan`] first and falls
+/// asks the host tier ([`VendorHostAdapter`]) for a [`VendorLaunchPlan`] first and falls
 /// back to the CLI tier (`fl_wire::vendor_adapter::VendorCliAdapter`). The CLI tier composes the
 /// executable path, permission flags and environment in FerroLoop. Native arguments can come
 /// from a separate [`TerminalLaunch`] implementation.
@@ -324,6 +325,44 @@ pub trait Launch: Adapter {
                 self.vendor_id()
             ),
         })
+    }
+}
+
+/// The hosted launch and session capabilities composed by FerroLoop.
+///
+/// The Hub falls back to the CLI tier when no hosted adapter is registered or the
+/// hosted operation supports fallback. Implementations must override
+/// [`Launch::prepare_launch`] and [`Session::archive`].
+pub trait VendorHostAdapter: Launch + Session {
+    /// Optional environment variable overriding the binary path (for example `"FL_WIRE_CODEX_BIN"`).
+    fn binary_env_var(&self) -> Option<&str> {
+        None
+    }
+
+    /// Validate and normalize requested model and thinking-effort settings, returning their
+    /// effective scopes (`Immediate`, `NextTurn`, `RestartRequired`, `Unsupported`).
+    fn validate_config(
+        &self,
+        model: Option<&str>,
+        thinking_effort: Option<&str>,
+    ) -> Result<VendorConfigSpec, VendorAdapterError>;
+}
+
+/// Compiles posture-only permissions for older callers, bound to one vendor by the composer.
+pub type HostedPermissionFallback =
+    fn(Posture, Option<AutoApproval>) -> Result<Vec<String>, VendorAdapterError>;
+
+/// Use the caller's exact permission arguments, or compile the legacy posture when absent.
+/// An explicitly empty list carries the caller's permission decision.
+pub fn resolve_hosted_permission_args(
+    permission_args: Option<&[String]>,
+    posture: Posture,
+    auto_approval: Option<AutoApproval>,
+    fallback: HostedPermissionFallback,
+) -> Result<Vec<String>, VendorAdapterError> {
+    match permission_args {
+        Some(args) => Ok(args.to_vec()),
+        None => fallback(posture, auto_approval),
     }
 }
 
