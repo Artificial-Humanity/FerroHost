@@ -26,6 +26,15 @@ pub fn tmux_persona_candidate<'a>(session: &'a str, window: &str) -> Option<&'a 
     (window == VENDOR_ID).then_some(session)
 }
 
+/// Format Grok's legacy tmux target, uppercasing only an initial ASCII letter.
+pub fn default_tmux_target(persona: &str) -> String {
+    let mut session = persona.to_owned();
+    if let Some(first) = session.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    format!("{session}:{VENDOR_ID}")
+}
+
 /// Prefix accepted before a native ID in legacy session lookups.
 pub const LEGACY_SESSION_ID_PREFIX: &str = "grok-";
 
@@ -348,6 +357,19 @@ mod tests {
             ("grok", "Ada", None),
         ] {
             assert_eq!(tmux_persona_candidate(session, window), expected);
+        }
+    }
+
+    #[test]
+    fn default_tmux_target_preserves_legacy_spelling() {
+        for (persona, expected) in [
+            ("", ":grok"),
+            (" ada ", " ada :grok"),
+            ("aDa", "ADa:grok"),
+            ("éloise", "éloise:grok"),
+            ("aé", "Aé:grok"),
+        ] {
+            assert_eq!(default_tmux_target(persona), expected);
         }
     }
 
