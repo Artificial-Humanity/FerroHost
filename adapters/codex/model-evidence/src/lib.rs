@@ -118,6 +118,16 @@ pub fn listed_model_slugs(cache: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Prefer the cache's listed models when it provides any usable slugs.
+pub fn available_model_slugs(cache: Option<&Value>) -> Vec<String> {
+    let listed = cache.map(listed_model_slugs).unwrap_or_default();
+    if listed.is_empty() {
+        BUILT_IN_MODEL_IDS.into_iter().map(str::to_owned).collect()
+    } else {
+        listed
+    }
+}
+
 /// The positive window on the first exact slug match, including hidden rows.
 pub fn context_window_for_model(cache: &Value, model_id: &str) -> Option<u64> {
     cache_rows(cache)
@@ -185,6 +195,17 @@ pub fn rollout_settings(jsonl: &str) -> (Option<String>, Option<String>) {
     (model, effort)
 }
 
+/// Look up the cache window for the rollout's model, using the configured model
+/// only when the rollout has none. The cache is read only after selecting a model.
+pub fn catalog_window_for_rollout(
+    jsonl: &str,
+    configured_model: impl FnOnce() -> Option<String>,
+    read_cache: impl FnOnce() -> Option<Value>,
+) -> Option<u64> {
+    let model = rollout_settings(jsonl).0.or_else(configured_model)?;
+    context_window_for_model(&read_cache()?, &model)
+}
+
 /// The selected model and effort. A model supplied by config is a global default.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ResolvedModel {
@@ -215,6 +236,8 @@ pub fn resolve_model(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -223,6 +246,64 @@ mod tests {
         assert_eq!(
             home.join(DEFAULT_MODEL_CACHE_PATH),
             model_cache_path(&home.join(".codex"))
+        );
+    }
+
+    #[test]
+    fn available_models_keep_listed_cache_order_and_fall_back_when_empty() {
+        let cache = json!({"models": [
+            {"slug": " second ", "visibility": "list"},
+            {"slug": "hidden", "visibility": "hide"},
+            {"slug": "first", "visibility": "list"},
+            {"slug": "second", "visibility": "list"},
+            {"slug": " ", "visibility": "list"},
+            {"slug": 5, "visibility": "list"}
+        ]});
+        assert_eq!(
+            available_model_slugs(Some(&cache)),
+            ["second", "first", "second"]
+        );
+
+        let empty = json!({"models": [
+            {"slug": "hidden", "visibility": "hide"},
+            {"slug": " ", "visibility": "list"}
+        ]});
+        let malformed = json!({"models": {"slug": "otherwise-listed", "visibility": "list"}});
+        for cache in [None, Some(&empty), Some(&malformed)] {
+            assert_eq!(available_model_slugs(cache), BUILT_IN_MODEL_IDS);
+        }
+    }
+
+    #[test]
+    fn catalog_window_resolves_model_before_loading_cache() {
+        let rollout = r#"{"payload":{"thread_settings":{"model":" rollout "}}}"#;
+        let cache = || {
+            Some(json!({"models": [
+                {"slug": " rollout ", "context_window": 100},
+                {"slug": "rollout", "visibility": "hide", "context_window": 200},
+                {"slug": "rollout", "visibility": "list", "context_window": 300},
+                {"slug": "configured", "context_window": 400}
+            ]}))
+        };
+        assert_eq!(
+            catalog_window_for_rollout(rollout, || panic!("rollout supplies model"), cache),
+            Some(200)
+        );
+        assert_eq!(
+            catalog_window_for_rollout(rollout, || panic!("cache miss is final"), || None),
+            None
+        );
+        assert_eq!(
+            catalog_window_for_rollout(
+                r#"{"payload":{"model":" "}}"#,
+                || Some("configured".into()),
+                cache
+            ),
+            Some(400)
+        );
+        assert_eq!(
+            catalog_window_for_rollout("", || None, || panic!("cache needs a model")),
+            None
         );
     }
 }

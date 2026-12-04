@@ -30,6 +30,14 @@ static STARTUP_PROMPT_RULES: [StartupPromptRule; 1] = [StartupPromptRule {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GrokTerminalAdapter;
 
+impl GrokTerminalAdapter {
+    /// Whether the composer expects bracketed paste for inserted text.
+    pub const COMPOSER_PASTE_BRACKETED: bool = false;
+
+    /// Rows that represent an empty composer.
+    pub const EMPTY_COMPOSER_ROWS: &[&str] = &[EMPTY_COMPOSER_PROMPT_ROW];
+}
+
 impl Adapter for GrokTerminalAdapter {
     fn vendor_id(&self) -> &'static str {
         "grok"

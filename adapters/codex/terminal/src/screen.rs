@@ -9,6 +9,9 @@ const PROMPT_GLYPH: char = '›';
 /// Blank Codex composer prompt row.
 pub const EMPTY_COMPOSER_PROMPT_ROW: &str = "› ";
 
+/// Empty composer including the blank separator required above the footer.
+pub const EMPTY_COMPOSER_ROWS: &[&str] = &[EMPTY_COMPOSER_PROMPT_ROW, ""];
+
 pub(crate) fn readiness_evidence(normalized_screen: &str) -> ReadinessEvidence {
     let rows: Vec<_> = normalized_screen.lines().collect();
     let composer = composer_range(&rows);

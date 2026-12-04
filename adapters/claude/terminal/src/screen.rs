@@ -8,6 +8,7 @@ use crate::ClaudeTerminalAdapter;
 const PASTE_MARKER: &str = "[Pasted text";
 const COMPACT_PASTE_MARKER: &str = "[Pastedtext#";
 const LINE_SUFFIXES: [&str; 2] = ["lines]", "line]"];
+const EMPTY_COMPOSER_PROMPT_ROW: &str = "❯ ";
 
 /// Line-count evidence from a Claude paste marker that may still be drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,12 @@ pub(crate) fn readiness_evidence(normalized_screen: &str) -> ReadinessEvidence {
 impl ClaudeTerminalAdapter {
     /// Native geometry used to locate the terminal composer.
     pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::RuleDelimited;
+
+    /// Whether the composer expects bracketed paste for inserted text.
+    pub const COMPOSER_PASTE_BRACKETED: bool = true;
+
+    /// Rows that represent an empty composer between the surrounding rules.
+    pub const EMPTY_COMPOSER_ROWS: &[&str] = &[EMPTY_COMPOSER_PROMPT_ROW];
 
     /// Recognize the native workspace-trust prompt in normalized screen rows, top to bottom.
     /// The caller strips leading whitespace and dialog-box prefixes before passing the rows.
@@ -58,7 +65,7 @@ impl ClaudeTerminalAdapter {
     pub fn prompt_suffix_starts_at_column(prompt: &str, col: u16) -> bool {
         let trimmed = prompt.trim_start_matches(' ');
         let Some(suffix) = trimmed
-            .strip_prefix("❯ ")
+            .strip_prefix(EMPTY_COMPOSER_PROMPT_ROW)
             .or_else(|| trimmed.strip_prefix("❯\u{a0}"))
         else {
             return false;
