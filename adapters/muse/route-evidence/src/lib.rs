@@ -43,6 +43,30 @@ pub fn transcript_target_persona_hint(target: &str) -> Option<TranscriptTargetPe
 /// Name of the tmux session shared by Muse windows.
 pub const SHARED_TMUX_SESSION: &str = "muse";
 
+/// Build the tmux command prefix for opening a window in the shared Muse session.
+pub fn shared_tmux_spawn_prefix(
+    session_runs: bool,
+    window: &str,
+    output_format: &str,
+) -> Vec<String> {
+    let (command, session_flag, session_target) = if session_runs {
+        ("new-window", "-t", format!("={SHARED_TMUX_SESSION}:"))
+    } else {
+        ("new-session", "-s", SHARED_TMUX_SESSION.to_owned())
+    };
+    vec![
+        command.to_owned(),
+        "-d".to_owned(),
+        "-P".to_owned(),
+        "-F".to_owned(),
+        output_format.to_owned(),
+        session_flag.to_owned(),
+        session_target,
+        "-n".to_owned(),
+        window.to_owned(),
+    ]
+}
+
 /// Address a window in the shared session, preserving the supplied window name.
 pub fn shared_tmux_window_target(window: &str) -> String {
     format!("{SHARED_TMUX_SESSION}:{window}")
