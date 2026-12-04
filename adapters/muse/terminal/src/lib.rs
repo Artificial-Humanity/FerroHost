@@ -30,6 +30,46 @@ pub struct MuseTerminalAdapter;
 impl MuseTerminalAdapter {
     /// Native geometry used to locate the terminal composer.
     pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::RuleDelimited;
+
+    /// Whether a raw terminal line contains the opening of a native paste marker.
+    pub fn contains_paste_marker(line: &str) -> bool {
+        line.contains(PASTE_MARKER_OPEN)
+    }
+
+    /// Whether a raw terminal line starts with the opening of a native paste marker.
+    pub fn starts_with_paste_marker(line: &str) -> bool {
+        line.starts_with(PASTE_MARKER_OPEN)
+    }
+}
+
+const PASTE_MARKER_OPEN: &str = "[Pasted Content";
+
+/// Native paste marker after the caller removes screen whitespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactPasteMarker<'a> {
+    Counted { chars: usize, rest: &'a str },
+    Bare { rest: &'a str },
+}
+
+/// Read a leading compact marker and preserve the trailing text verbatim.
+pub fn strip_compact_paste_marker(text: &str) -> Option<CompactPasteMarker<'_>> {
+    let after_open = text.strip_prefix("[PastedContent")?;
+    if let Some(rest) = after_open.strip_prefix(']') {
+        return Some(CompactPasteMarker::Bare { rest });
+    }
+    let digit_bytes = after_open.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_bytes == 0 {
+        return None;
+    }
+    let chars = after_open[..digit_bytes].parse::<usize>().ok()?;
+    if chars == 0 {
+        return None;
+    }
+    let after_digits = &after_open[digit_bytes..];
+    let rest = after_digits
+        .strip_prefix("chars]")
+        .or_else(|| after_digits.strip_prefix("char]"))?;
+    Some(CompactPasteMarker::Counted { chars, rest })
 }
 
 impl Adapter for MuseTerminalAdapter {
@@ -241,6 +281,56 @@ mod tests {
         ] {
             assert!(!is_muse_placeholder_hint(draft), "{draft:?}");
         }
+    }
+
+    #[test]
+    fn compact_paste_markers_require_exact_spelling_and_preserve_the_suffix() {
+        assert_eq!(
+            strip_compact_paste_marker("[PastedContent] text"),
+            Some(CompactPasteMarker::Bare { rest: " text" })
+        );
+        assert_eq!(
+            strip_compact_paste_marker("[PastedContent002chars]⚙"),
+            Some(CompactPasteMarker::Counted {
+                chars: 2,
+                rest: "⚙"
+            })
+        );
+        assert_eq!(
+            strip_compact_paste_marker("[PastedContent1char]"),
+            Some(CompactPasteMarker::Counted { chars: 1, rest: "" })
+        );
+        for text in [
+            "[PastedContent0chars]",
+            "[PastedContent９chars]",
+            "[PastedContent+2chars]",
+            "[PastedContent2chars",
+            "[PastedContent2bytes]",
+            " [PastedContent2chars]",
+            "[Pasted Content 2 chars]",
+        ] {
+            assert_eq!(strip_compact_paste_marker(text), None, "{text:?}");
+        }
+        assert_eq!(
+            strip_compact_paste_marker(&format!("[PastedContent{}0chars]", usize::MAX)),
+            None
+        );
+    }
+
+    #[test]
+    fn raw_paste_markers_keep_their_broad_partial_prefix() {
+        assert!(MuseTerminalAdapter::starts_with_paste_marker(
+            "[Pasted Content"
+        ));
+        assert!(MuseTerminalAdapter::contains_paste_marker(
+            "x [Pasted Content 2"
+        ));
+        assert!(!MuseTerminalAdapter::starts_with_paste_marker(
+            "x [Pasted Content 2"
+        ));
+        assert!(!MuseTerminalAdapter::contains_paste_marker(
+            "[PastedContent2chars]"
+        ));
     }
 
     #[test]
