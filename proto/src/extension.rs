@@ -1,5 +1,6 @@
 //! Opt-in messages, bounded reliable framing, and rendered PTY snapshots.
 use std::borrow::Borrow;
+use std::collections::BTreeMap;
 use std::fmt;
 
 use base64::Engine;
@@ -630,6 +631,31 @@ pub struct SessionSummary {
 }
 
 impl SessionSummary {
+    /// Select one entry per exact logical session, sorted lexicographically by session ID.
+    /// Running children outrank exited leaders, which outrank completed cleanup. Within a
+    /// state the greatest stream epoch wins, and equal state and epoch keep the first entry.
+    pub fn preferred_per_session(sessions: Vec<Self>) -> Vec<Self> {
+        let rank = |summary: &Self| {
+            let state = match &summary.state {
+                ChildState::Running(_) => 2,
+                ChildState::LeaderExited(_) => 1,
+                ChildState::CleanupComplete(_) => 0,
+            };
+            (state, summary.stream.epoch.0)
+        };
+        let mut by_session = BTreeMap::new();
+        for summary in sessions {
+            let key = summary.stream.session.as_str().to_owned();
+            match by_session.get(&key) {
+                Some(previous) if rank(previous) >= rank(&summary) => {}
+                _ => {
+                    by_session.insert(key, summary);
+                }
+            }
+        }
+        by_session.into_values().collect()
+    }
+
     /// Select the entry for the exact logical session with the highest numeric stream epoch.
     /// Host instance and child state do not affect selection. The last entry wins an epoch tie.
     pub fn latest_for_session<T: Borrow<Self>>(
@@ -1149,6 +1175,72 @@ impl ReliableReassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferred_per_session_sorts_by_id_then_preserves_state_epoch_and_input_precedence() {
+        let summary = |name, epoch, host, state: fn(crate::ChildRecord) -> ChildState| {
+            let session = SessionId::new(name).unwrap();
+            let mut state = state(crate::ChildRecord {
+                session: session.clone(),
+                session_epoch: SessionEpoch(epoch),
+                kind: SpawnKind::Pipe,
+                pid: 123,
+                input: InputState::Writable,
+                started_at_ms: 1_000,
+                exit: None,
+                consumer_stalled: false,
+            });
+            let input = match &mut state {
+                ChildState::Running(_) => InputState::Writable,
+                ChildState::LeaderExited(record) | ChildState::CleanupComplete(record) => {
+                    record.exit = Some(ChildExit {
+                        code: Some(0),
+                        signal: None,
+                    });
+                    record.input = InputState::Fenced;
+                    InputState::Fenced
+                }
+            };
+            SessionSummary {
+                stream: StreamId {
+                    host: HostInstance::new([host; 16]),
+                    session,
+                    epoch: SessionEpoch(epoch),
+                },
+                mode: SessionMode::ReliablePipe,
+                state,
+                acked: 0,
+                latest: 0,
+                input,
+            }
+        };
+        let first_running = summary("Zed", 2, 1, ChildState::Running);
+        let tied_running = summary("Zed", 2, 2, ChildState::Running);
+        let leader = summary("ada", 4, 1, ChildState::LeaderExited);
+        let cleanup = summary("zed", 3, 1, ChildState::CleanupComplete);
+        let mut inventory = vec![
+            summary("zed", 1, 1, ChildState::CleanupComplete),
+            summary("Zed", u64::MAX, 1, ChildState::CleanupComplete),
+            first_running.clone(),
+            summary("ada", 6, 1, ChildState::CleanupComplete),
+            summary("Zed", 9, 1, ChildState::LeaderExited),
+            summary("Zed", 1, 1, ChildState::Running),
+            cleanup.clone(),
+            tied_running.clone(),
+            leader.clone(),
+            summary("ada", 3, 1, ChildState::LeaderExited),
+        ];
+        assert_eq!(
+            SessionSummary::preferred_per_session(inventory.clone()),
+            vec![first_running, leader.clone(), cleanup.clone()]
+        );
+
+        inventory.reverse();
+        assert_eq!(
+            SessionSummary::preferred_per_session(inventory),
+            vec![tied_running, leader, cleanup]
+        );
+    }
 
     #[test]
     fn latest_for_session_selects_the_last_highest_epoch_from_owned_or_borrowed_inventory() {
