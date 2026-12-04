@@ -6,6 +6,9 @@ use ferrohost_contracts::{
     TerminalLaunch,
 };
 
+/// The environment entry that suppresses the native launcher's background updater.
+pub const AUTO_UPDATE_DISABLED_ENV: (&str, &str) = ("MUSE_NO_AUTO_UPDATE", "1");
+
 /// The model the Muse launcher sends when no model is chosen.
 pub const MUSE_DEFAULT_MODEL: &str = "muse-wonder-full-1.0";
 const MUSE_WONDER_MODEL: &str = "muse-wonder-1.0";
