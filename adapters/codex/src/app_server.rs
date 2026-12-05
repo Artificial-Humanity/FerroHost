@@ -2013,6 +2013,35 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervisor_allocation_refuses_a_changed_peer_before_sending_any_request() {
+        let home = tempfile::tempdir().unwrap();
+        let socket = codex_launch_control_socket(home.path());
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let server = spawn_fake_server_at(&socket, |conn| {
+            assert_eq!(conn.stream.read(&mut [0; 1]).unwrap(), 0)
+        });
+        let endpoint = VendorDaemonLaunchEvidence {
+            config_home: home.path().into(),
+            socket_identity: VendorDaemonLaunchEvidence::socket_identity(&socket),
+            socket,
+            peer_pid: Some(u32::MAX),
+        };
+        assert!(
+            provision_hosted_thread(
+                &endpoint,
+                Path::new("/fixture"),
+                "fixture",
+                None,
+                None,
+                CODEX_RPC_TIMEOUT
+            )
+            .is_err()
+        );
+        assert!(server.join().unwrap().is_empty());
+    }
+
     #[test]
     fn initialize_version_uses_server_product_instead_of_client_comment() {
         assert_eq!(
