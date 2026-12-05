@@ -84,6 +84,33 @@ impl Launch for HostedCodexAdapter {
 }
 
 impl VendorHostAdapter for HostedCodexAdapter {
+    fn prepare_bound_launch(
+        &self,
+        request: &VendorLaunchRequest,
+        thread: &str,
+    ) -> Result<VendorLaunchPlan, VendorAdapterError> {
+        let args = resolve_hosted_permission_args(
+            request.permission_args.as_deref(),
+            request.posture,
+            request.auto_approval,
+            self.permission_fallback,
+        )?;
+        prepare_launch_with_thread(request, args, Some(thread))
+    }
+
+    fn provision_hosted_thread(
+        &self,
+        endpoint: &VendorDaemonLaunchEvidence,
+        cwd: &Path,
+        persona: &str,
+    ) -> Result<String, VendorAdapterError> {
+        crate::app_server::provision_hosted_thread(endpoint, cwd, persona, self.rpc_timeout)
+    }
+
+    fn confirms_startup(&self, claim: &ferrohost_contracts::HostedStartupClaim<'_>) -> bool {
+        crate::startup::confirms_startup(claim)
+    }
+
     fn binary_env_var(&self) -> Option<&str> {
         Some(CODEX_BINARY_ENV_VAR)
     }
@@ -109,16 +136,33 @@ pub fn prepare_hosted_launch(
     request: &VendorLaunchRequest,
     permission_args: Vec<String>,
 ) -> Result<VendorLaunchPlan, VendorAdapterError> {
+    prepare_launch_with_thread(request, permission_args, None)
+}
+
+fn prepare_launch_with_thread(
+    request: &VendorLaunchRequest,
+    permission_args: Vec<String>,
+    thread_id: Option<&str>,
+) -> Result<VendorLaunchPlan, VendorAdapterError> {
+    if let Some(id) = thread_id
+        && (!request.remote_control || !crate::startup::valid_thread_id(id))
+    {
+        return Err(VendorAdapterError::InvalidConfig {
+            vendor: CODEX_BINARY.into(),
+            reason: "a bound Codex launch requires a remote app-server thread ID".into(),
+        });
+    }
     let (model, effort) =
         validate_hosted_config(request.model.as_deref(), request.thinking_effort.as_deref())?;
     let home_dir = request.home_dir.as_deref();
     let binary = resolve_hosted_binary(home_dir);
-    let argv = build_hosted_argv(
+    let argv = render_hosted_argv(
         &binary,
         &permission_args,
         request.remote_control,
         model.as_deref(),
         effort.as_deref(),
+        thread_id,
         &request.initial_prompt,
     );
     Ok(VendorLaunchPlan {
@@ -235,9 +279,32 @@ pub fn build_hosted_argv(
     effort: Option<&str>,
     prompt: &str,
 ) -> Vec<String> {
+    render_hosted_argv(
+        binary,
+        permission_args,
+        remote_control,
+        model,
+        effort,
+        None,
+        prompt,
+    )
+}
+
+fn render_hosted_argv(
+    binary: &str,
+    permission_args: &[String],
+    remote_control: bool,
+    model: Option<&str>,
+    effort: Option<&str>,
+    thread_id: Option<&str>,
+    prompt: &str,
+) -> Vec<String> {
     let mut argv = vec![binary.to_owned()];
     argv.extend(permission_args.iter().cloned());
     extend_launch_options(&mut argv, remote_control, model, effort);
+    if let Some(id) = thread_id {
+        argv.extend(["resume".into(), id.to_owned()]);
+    }
     if !prompt.trim().is_empty() {
         argv.push(positional_prompt_argument(prompt));
     }
@@ -275,7 +342,6 @@ mod tests {
     }
     use ferrohost_contracts::{AdapterIdentityBinding, Posture};
 
-
     #[test]
     fn bound_hosted_launch_uses_compiled_args_without_scoping_the_shared_daemon_to_a_persona() {
         let thread = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
@@ -295,7 +361,9 @@ mod tests {
             permission_args: None,
         };
         let compiled = vec!["-a".to_owned(), "on-request".to_owned()];
-        let plan = prepare_hosted_launch(&request, compiled.clone()).unwrap();
+        let plan = prepare_launch_with_thread(&request, compiled.clone(), Some(thread)).unwrap();
+        let unbound = prepare_hosted_launch(&request, compiled.clone()).unwrap();
+        assert!(!unbound.argv.iter().any(|arg| arg == "resume"));
         assert_eq!(
             &plan.argv[1..],
             [
@@ -317,7 +385,7 @@ mod tests {
 
         request.remote_control = false;
         assert_eq!(
-            prepare_hosted_launch(&request, Vec::new()).unwrap_err(),
+            prepare_launch_with_thread(&request, Vec::new(), Some(thread)).unwrap_err(),
             VendorAdapterError::InvalidConfig {
                 vendor: "codex".into(),
                 reason: "a bound Codex launch requires a remote app-server thread ID".into(),

@@ -129,6 +129,99 @@ fn codex_launch_control_socket(config_home: &Path) -> PathBuf {
     config_home.join(CODEX_CONTROL_SOCKET_REL)
 }
 
+#[cfg(unix)]
+fn pinned_startup_connection(
+    endpoint: &VendorDaemonLaunchEvidence,
+    timeout: Duration,
+) -> Result<Conn, String> {
+    if !endpoint.config_home.is_absolute()
+        || endpoint.socket != codex_launch_control_socket(&endpoint.config_home)
+    {
+        return Err("managed Codex startup endpoint is not pinned".into());
+    }
+    let (Some(pid), Some(identity)) = (endpoint.peer_pid, endpoint.socket_identity) else {
+        return Err("managed Codex startup peer identity is unavailable".into());
+    };
+    let deadline = Instant::now() + timeout;
+    let stream = connect_unix_with_deadline(&endpoint.socket, deadline)
+        .map_err(|_| "managed Codex startup socket is unavailable")?;
+    if unix_peer_pid(&stream) != Some(pid)
+        || VendorDaemonLaunchEvidence::socket_identity(&endpoint.socket) != Some(identity)
+    {
+        return Err("managed Codex startup peer changed".into());
+    }
+    let (mut conn, _) = Conn::initialize_with_capabilities(stream, deadline, "ferroloop", true)
+        .map_err(|_| "managed Codex startup handshake failed")?;
+    conn.send_initialized()
+        .map_err(|_| "managed Codex startup handshake failed")?;
+    Ok(conn)
+}
+
+pub(super) fn provision_hosted_thread(
+    endpoint: &VendorDaemonLaunchEvidence,
+    cwd: &Path,
+    persona: &str,
+    timeout: Duration,
+) -> Result<String, VendorAdapterError> {
+    let fail = |reason: &str| VendorAdapterError::Protocol {
+        vendor: "codex".into(),
+        reason: reason.into(),
+    };
+    #[cfg(unix)]
+    {
+        let mut conn =
+            pinned_startup_connection(endpoint, timeout).map_err(|reason| fail(&reason))?;
+        let start = conn
+            .rpc_reply(
+                2,
+                "thread/start",
+                json!({"cwd":cwd,"historyMode":"paginated"}),
+            )
+            .map_err(|_| {
+                fail("managed Codex daemon could not allocate a thread with paginated history")
+            })?;
+        let thread = &start["thread"];
+        let id = thread["id"]
+            .as_str()
+            .filter(|id| crate::startup::valid_thread_id(id))
+            .filter(|_| thread["historyMode"] == "paginated")
+            .ok_or_else(|| fail("managed Codex daemon did not return a paginated native thread"))?;
+        conn.rpc_reply(3, "thread/name/set", json!({"threadId":id,"name":persona}))
+            .map_err(|_| fail("managed Codex daemon could not persist the thread"))?;
+        Ok(id.to_owned())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (endpoint, cwd, persona, timeout);
+        Err(fail("managed Codex startup requires a Unix socket"))
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn startup_page(
+    endpoint: &VendorDaemonLaunchEvidence,
+    thread_id: &str,
+) -> Option<Value> {
+    let mut conn = pinned_startup_connection(endpoint, Duration::from_millis(750)).ok()?;
+    let metadata = conn
+        .rpc_reply(
+            2,
+            "thread/read",
+            json!({"threadId":thread_id,"includeTurns":false}),
+        )
+        .ok()?;
+    let thread = &metadata["thread"];
+    if thread["id"] != thread_id || thread["historyMode"] != "paginated" {
+        return None;
+    }
+    conn.rpc_reply(
+        3,
+        "thread/turns/list",
+        json!({"threadId":thread_id,"limit":1,"sortDirection":"asc","itemsView":"full"}),
+    )
+    .ok()
+}
+
 fn codex_prerequisite_refusal(socket: &Path, result: &str) -> LaunchPrerequisiteRefusal {
     // Keep the probe result visible even for a very long path. Do not carry arbitrary peer
     // response/error text, CLI output or environment contents into a durable record.
@@ -1245,6 +1338,15 @@ impl Conn {
         deadline: Instant,
         client_name: &str,
     ) -> Result<(Self, Value), (RpcStage, String)> {
+        Self::initialize_with_capabilities(stream, deadline, client_name, false)
+    }
+
+    fn initialize_with_capabilities(
+        stream: UnixStream,
+        deadline: Instant,
+        client_name: &str,
+        experimental_api: bool,
+    ) -> Result<(Self, Value), (RpcStage, String)> {
         let mut conn = Self {
             stream,
             rbuf: Vec::new(),
@@ -1252,12 +1354,12 @@ impl Conn {
             deadline,
         };
         conn.handshake().map_err(|msg| (RpcStage::Handshake, msg))?;
-        conn.send_json(&json!({
-            "id": 1,
-            "method": "initialize",
-            "params": { "clientInfo": { "name": client_name, "version": "0.1.0" } },
-        }))
-        .map_err(|msg| (RpcStage::Initialize, msg))?;
+        let mut params = json!({"clientInfo":{"name": client_name, "version":"0.1.0"}});
+        if experimental_api {
+            params["capabilities"] = json!({"experimentalApi":true});
+        }
+        conn.send_json(&json!({"id":1, "method":"initialize", "params":params}))
+            .map_err(|msg| (RpcStage::Initialize, msg))?;
         let result = conn
             .await_rpc_result(1, "initialize", RpcStage::Initialize)
             .map_err(|(_, msg)| (RpcStage::Initialize, msg))?;
@@ -1845,6 +1947,58 @@ mod tests {
             script(&mut conn);
             conn.log
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervisor_thread_is_allocated_on_the_checked_peer_and_persisted() {
+        let home = tempfile::tempdir().unwrap();
+        let socket = codex_launch_control_socket(home.path());
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let thread = "aaaaaaaa-0000-4000-8000-000000000001";
+        let server = spawn_fake_server_at(&socket, move |conn| {
+            conn.handshake();
+            assert_eq!(
+                conn.expect_json()["params"]["capabilities"]["experimentalApi"],
+                true
+            );
+            conn.send_text(r#"{"id":1,"result":{}}"#);
+            assert_eq!(conn.expect_json()["method"], "initialized");
+            let start = conn.expect_json();
+            assert_eq!(start["method"], "thread/start");
+            assert_eq!(
+                start["params"],
+                json!({"cwd":"/fixture","historyMode":"paginated"})
+            );
+            conn.send_text(
+                &json!({"id":2,"result":{"thread":{"id":thread,"historyMode":"paginated"}}})
+                    .to_string(),
+            );
+            let persist = conn.expect_json();
+            assert_eq!(persist["method"], "thread/name/set");
+            assert_eq!(
+                persist["params"],
+                json!({"threadId":thread,"name":"fixture"})
+            );
+            conn.send_text(r#"{"id":3,"result":{}}"#);
+        });
+        let endpoint = VendorDaemonLaunchEvidence {
+            config_home: home.path().into(),
+            socket_identity: VendorDaemonLaunchEvidence::socket_identity(&socket),
+            socket,
+            peer_pid: Some(std::process::id()),
+        };
+        assert_eq!(
+            provision_hosted_thread(
+                &endpoint,
+                Path::new("/fixture"),
+                "fixture",
+                CODEX_RPC_TIMEOUT
+            )
+            .unwrap(),
+            thread
+        );
+        server.join().unwrap();
     }
 
     #[test]
