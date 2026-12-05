@@ -273,4 +273,55 @@ mod tests {
             assert_eq!(argv, expected);
         }
     }
+    use ferrohost_contracts::{AdapterIdentityBinding, Posture};
+
+
+    #[test]
+    fn bound_hosted_launch_uses_compiled_args_without_scoping_the_shared_daemon_to_a_persona() {
+        let thread = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEFFFF0000";
+        let home = tempfile::tempdir().unwrap();
+        let mut request = VendorLaunchRequest {
+            binding: AdapterIdentityBinding::new("codex:ada", 1, "Ada.codex", None)
+                .with_vendor_session_id(thread),
+            persona: "ada".into(),
+            model: Some(" gpt-5.4 ".into()),
+            thinking_effort: Some(" high ".into()),
+            initial_prompt: " ".into(),
+            cwd: Some(home.path().join("checkout")),
+            home_dir: Some(home.path().to_owned()),
+            remote_control: true,
+            posture: Posture::Bypass,
+            auto_approval: None,
+            permission_args: None,
+        };
+        let compiled = vec!["-a".to_owned(), "on-request".to_owned()];
+        let plan = prepare_hosted_launch(&request, compiled.clone()).unwrap();
+        assert_eq!(
+            &plan.argv[1..],
+            [
+                "-a",
+                "on-request",
+                "--remote",
+                "unix://",
+                "--model",
+                "gpt-5.4",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "resume",
+                thread,
+            ]
+        );
+        assert_eq!(plan.permission_args, compiled);
+        assert_eq!(plan.cwd, request.cwd);
+        assert!(matches!(plan.env.as_slice(), [(key, _)] if key == "PATH"));
+
+        request.remote_control = false;
+        assert_eq!(
+            prepare_hosted_launch(&request, Vec::new()).unwrap_err(),
+            VendorAdapterError::InvalidConfig {
+                vendor: "codex".into(),
+                reason: "a bound Codex launch requires a remote app-server thread ID".into(),
+            }
+        );
+    }
 }
