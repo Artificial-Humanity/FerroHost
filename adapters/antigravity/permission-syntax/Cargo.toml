@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Pure Antigravity inline permission settings syntax"
+description = "Pure Antigravity permission argument and settings syntax"
 
 [dependencies]
 ferrohost-contracts = { path = "../../../contracts" }

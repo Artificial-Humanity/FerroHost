@@ -170,6 +170,53 @@ pub enum SandboxChoice {
     VendorDefault,
 }
 
+/// Native inputs to the application's permission catalog compiler.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CatalogPermissionMetadata {
+    /// The catalog's reference PTY launch uses a shared app-server. Actual launch facts
+    /// are selected separately when preparing a session.
+    pub remote_app_server: bool,
+    pub tailored_presets: &'static [TailoredPermissionPreset],
+}
+
+/// An axis an adapter's preset description can make a claim about.
+#[derive(Debug, Clone, Copy)]
+pub enum PermissionAxis {
+    Posture,
+    Sandbox,
+    ApprovalReviewer,
+}
+
+/// A limitation to disclose alongside a tailored preset description.
+#[derive(Debug, Clone, Copy)]
+pub enum TailoredPresetNote {
+    /// The shared app-server supplies additional writable folders.
+    HostedWritableRoots,
+    /// MCP tool calls do not prompt for approval.
+    UngatedMcp,
+    /// The vendor's own settings govern behavior the preset does not describe.
+    VendorSettings,
+    /// A vendor-specific sentence.
+    Text(&'static str),
+}
+
+/// An adapter's candidate for an axes-only, vendor-specific permission preset.
+/// The caller compiles and validates it before serving a [`crate::PermissionPreset`].
+#[derive(Debug, Clone, Copy)]
+pub struct TailoredPermissionPreset {
+    /// A stable id prefixed with the vendor id.
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    /// Limitations to append to the description in display order.
+    pub notes: &'static [TailoredPresetNote],
+    pub posture: Posture,
+    pub sandbox: SandboxChoice,
+    pub auto_approval: Option<AutoApproval>,
+    /// The exact native receipt entries the fixed description relies on.
+    pub describes: &'static [(PermissionAxis, &'static [&'static str])],
+}
+
 /// A named rule set: the capability rules of the spin-up form's rule presets.
 ///
 /// Moved from `fl_core::permissions` (#635), which re-exports it as `Preset`, because a catalog

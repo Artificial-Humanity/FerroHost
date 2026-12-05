@@ -1,10 +1,47 @@
-//! Decodes usage evidence from native Codex transcript rows.
+//! Observes native Codex usage and account plan evidence.
 
 use serde_json::Value;
 
+mod account;
 mod quota;
+mod snapshot;
 
-pub use quota::{QuotaRecord, QuotaWindowEvidence, normalize_codex_plan, quota_records};
+pub use account::{read_account_plan, rollout_matches_account_home};
+pub use quota::{
+    QuotaRecord, QuotaWindowEvidence, RolloutQuota, account_plan_from_auth, latest_rollout_quota,
+    normalize_codex_plan, quota_records,
+};
+pub use snapshot::{SnapshotCursor, SnapshotReconciliation};
+
+/// Native context measurements from the same Codex token-count record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextUsageEvidence {
+    pub used_tokens: u64,
+    pub reported_max: Option<u64>,
+}
+
+/// Read the latest rollout token count with positive usage, preferring the
+/// last-turn counter to the total counter in that record.
+pub fn latest_context_usage(raw: &str) -> Option<ContextUsageEvidence> {
+    raw.lines().rev().find_map(|line| {
+        let trimmed = line.trim();
+        if !trimmed.contains("\"token_count\"") {
+            return None;
+        }
+        let row = serde_json::from_str::<Value>(trimmed).ok()?;
+        if row.get("type").and_then(Value::as_str) != Some("event_msg") {
+            return None;
+        }
+        let payload = token_count_payload(&row)?;
+        let positive = |pointer| payload.pointer(pointer)?.as_u64().filter(|&n| n > 0);
+        let used_tokens = positive("/info/last_token_usage/total_tokens")
+            .or_else(|| positive("/info/total_token_usage/total_tokens"))?;
+        Some(ContextUsageEvidence {
+            used_tokens,
+            reported_max: positive("/info/model_context_window"),
+        })
+    })
+}
 
 /// Counters reported in a Codex usage object. Missing or invalid numbers remain absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,7 +71,7 @@ pub enum UsageEvidence<'a> {
     },
 }
 
-/// Read Codex's event fields while leaving validation and accounting to the consumer.
+/// Read Codex's native event fields from an already-decoded transcript row.
 pub fn decode_usage(row: &Value) -> UsageEvidence<'_> {
     match row.get("type").and_then(Value::as_str) {
         Some("session_meta") => UsageEvidence::SessionMeta {
@@ -85,6 +122,41 @@ fn counters(value: &Value) -> Option<UsageCounters> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn latest_context_usage_requires_current_positive_integer_evidence() {
+        let raw = r#"
+            {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":2},"model_context_window":20}}}
+            {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":0},"total_token_usage":{"total_tokens":3},"model_context_window":"30"}}}
+            {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":4.0},"total_token_usage":{"total_tokens":-4},"model_context_window":40}}}
+            {"type":"event_msg","payload":{"type":"token_\u0063ount","info":{"last_token_usage":{"total_tokens":5}}}}
+            {"type":"other","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":6}}}}
+            {"type":"event_msg","decoy":"token_count","payload":{"type":"other","info":{"last_token_usage":{"total_tokens":7}}}}
+            { broken "token_count"
+        "#;
+        assert_eq!(
+            latest_context_usage(raw),
+            Some(ContextUsageEvidence {
+                used_tokens: 3,
+                reported_max: None,
+            })
+        );
+
+        let escaping_with_decoy = r#"{"type":"event_msg","decoy":"token_count","payload":{"type":"token_\u0063ount","info":{"last_token_usage":{"total_tokens":8},"total_token_usage":{"total_tokens":80},"model_context_window":90}}}"#;
+        assert_eq!(
+            latest_context_usage(escaping_with_decoy),
+            Some(ContextUsageEvidence {
+                used_tokens: 8,
+                reported_max: Some(90),
+            })
+        );
+        assert_eq!(
+            latest_context_usage(
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":10}}}"#
+            ),
+            None
+        );
+    }
 
     #[test]
     fn metadata_and_context_keep_provider_fields_raw() {

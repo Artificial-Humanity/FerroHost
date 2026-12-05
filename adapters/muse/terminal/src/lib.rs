@@ -1,7 +1,13 @@
 //! Native terminal behavior for the interactive Muse CLI.
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Posture, Screen, TerminalLaunch};
+use ferrohost_contracts::{
+    Adapter, ComposerGeometry, Launch, LaunchSpec, Posture, ReadinessEvidence, Screen,
+    ScreenBlockerEvidence, TerminalLaunch,
+};
+
+/// The environment entry that suppresses the native launcher's background updater.
+pub const AUTO_UPDATE_DISABLED_ENV: (&str, &str) = ("MUSE_NO_AUTO_UPDATE", "1");
 
 /// The model the Muse launcher sends when no model is chosen.
 pub const MUSE_DEFAULT_MODEL: &str = "muse-wonder-full-1.0";
@@ -20,6 +26,57 @@ pub const TIER_ORDER: [&str; 8] = [
 /// Native launch behavior for the interactive `muse` CLI.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MuseTerminalAdapter;
+
+impl MuseTerminalAdapter {
+    /// Native geometry used to locate the terminal composer.
+    pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::RuleDelimited;
+
+    /// Whether the composer expects bracketed paste for inserted text.
+    pub const COMPOSER_PASTE_BRACKETED: bool = false;
+
+    /// Rows that represent an empty composer between the surrounding rules.
+    pub const EMPTY_COMPOSER_ROWS: &[&str] = &["❯ "];
+
+    /// Whether a raw terminal line contains the opening of a native paste marker.
+    pub fn contains_paste_marker(line: &str) -> bool {
+        line.contains(PASTE_MARKER_OPEN)
+    }
+
+    /// Whether a raw terminal line starts with the opening of a native paste marker.
+    pub fn starts_with_paste_marker(line: &str) -> bool {
+        line.starts_with(PASTE_MARKER_OPEN)
+    }
+}
+
+const PASTE_MARKER_OPEN: &str = "[Pasted Content";
+
+/// Native paste marker after the caller removes screen whitespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactPasteMarker<'a> {
+    Counted { chars: usize, rest: &'a str },
+    Bare { rest: &'a str },
+}
+
+/// Read a leading compact marker and preserve the trailing text verbatim.
+pub fn strip_compact_paste_marker(text: &str) -> Option<CompactPasteMarker<'_>> {
+    let after_open = text.strip_prefix("[PastedContent")?;
+    if let Some(rest) = after_open.strip_prefix(']') {
+        return Some(CompactPasteMarker::Bare { rest });
+    }
+    let digit_bytes = after_open.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_bytes == 0 {
+        return None;
+    }
+    let chars = after_open[..digit_bytes].parse::<usize>().ok()?;
+    if chars == 0 {
+        return None;
+    }
+    let after_digits = &after_open[digit_bytes..];
+    let rest = after_digits
+        .strip_prefix("chars]")
+        .or_else(|| after_digits.strip_prefix("char]"))?;
+    Some(CompactPasteMarker::Counted { chars, rest })
+}
 
 impl Adapter for MuseTerminalAdapter {
     fn vendor_id(&self) -> &'static str {
@@ -45,7 +102,15 @@ impl Launch for MuseTerminalAdapter {
     }
 }
 
-impl Screen for MuseTerminalAdapter {}
+impl Screen for MuseTerminalAdapter {
+    fn readiness_evidence(&self, normalized_screen: &str) -> Option<ReadinessEvidence> {
+        Some(ReadinessEvidence {
+            blocker: screen_is_hook_trust_dialog(normalized_screen)
+                .then_some(ScreenBlockerEvidence::Dialog),
+            activity: None,
+        })
+    }
+}
 
 impl TerminalLaunch for MuseTerminalAdapter {
     fn binary_env_var(&self) -> Option<&str> {
@@ -143,6 +208,40 @@ pub fn screen_is_hook_trust_dialog(cleaned: &str) -> bool {
         && lines.any(|line| line == "Review plugin hooks")
 }
 
+// Complete composer placeholder hint set extracted from the installed Muse build
+// Muse Code 1.4.18 (1.4.18-R8587.1), binary `~/.local/bin/muse-bin-1.4.18-R8587.1`
+// (strings table adjacent to `/resume reopens a past session (--last for the latest)`).
+const MUSE_HINTS: &[&str] = &[
+    "Type @ to search and insert workspace file paths",
+    "Start a message with ! to run a shell command yourself",
+    "Paste an image with Ctrl+V \u{2014} file paths and URLs work too",
+    "Press Alt+V to dictate instead of typing",
+    "Tab queues or steers while a run is active",
+    "Press ? on an empty composer to see keyboard shortcuts",
+    "Press Ctrl+O to expand collapsed tool output",
+    "/side asks a quick question without touching this thread",
+    "/fork branches the conversation from the latest point",
+    "/goal pins a session objective with a progress bar",
+    "/resume reopens a past session (--last for the latest)",
+    "Ask to 'use a workflow' to fan out parallel agents on big tasks",
+    "Say 'use a workflow' to fan out agents on big tasks",
+    "Ask to monitor a running build or log and get pinged on changes",
+    "/agent opens the subagent command center",
+    "/tasks shows workflows, subagents and terminals in one place",
+    "/loop 10m <prompt> schedules a recurring prompt",
+    "Ctrl+B sends the selected task to the background queue",
+    "/skills browses ready-made skills for repeatable procedures",
+    "/plugins marketplace installs new commands and skills",
+    "/effort adjusts reasoning depth vs speed",
+    "/usage shows this session's token usage",
+    "/export saves the conversation to a text file",
+];
+
+/// Whether composer text exactly matches a native Muse placeholder.
+pub fn is_muse_placeholder_hint(text: &str) -> bool {
+    MUSE_HINTS.contains(&text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +267,75 @@ mod tests {
         ));
         assert!(!screen_is_hook_trust_dialog(
             &modal.replace("1. Review hooks", "1. Cancel")
+        ));
+    }
+
+    #[test]
+    fn composer_placeholder_requires_an_exact_native_hint() {
+        let slash_hint = "/resume reopens a past session (--last for the latest)";
+        let image_hint = "Paste an image with Ctrl+V — file paths and URLs work too";
+        for hint in [slash_hint, image_hint] {
+            assert!(is_muse_placeholder_hint(hint), "{hint:?}");
+        }
+        for draft in [
+            "/review the open PR please",
+            "/resume reopens a past session",
+            "/Resume reopens a past session (--last for the latest)",
+            " /resume reopens a past session (--last for the latest)",
+            "/resume reopens a past session (--last for the latest) ",
+            "Paste an image with Ctrl+V - file paths and URLs work too",
+        ] {
+            assert!(!is_muse_placeholder_hint(draft), "{draft:?}");
+        }
+    }
+
+    #[test]
+    fn compact_paste_markers_require_exact_spelling_and_preserve_the_suffix() {
+        assert_eq!(
+            strip_compact_paste_marker("[PastedContent] text"),
+            Some(CompactPasteMarker::Bare { rest: " text" })
+        );
+        assert_eq!(
+            strip_compact_paste_marker("[PastedContent002chars]⚙"),
+            Some(CompactPasteMarker::Counted {
+                chars: 2,
+                rest: "⚙"
+            })
+        );
+        assert_eq!(
+            strip_compact_paste_marker("[PastedContent1char]"),
+            Some(CompactPasteMarker::Counted { chars: 1, rest: "" })
+        );
+        for text in [
+            "[PastedContent0chars]",
+            "[PastedContent９chars]",
+            "[PastedContent+2chars]",
+            "[PastedContent2chars",
+            "[PastedContent2bytes]",
+            " [PastedContent2chars]",
+            "[Pasted Content 2 chars]",
+        ] {
+            assert_eq!(strip_compact_paste_marker(text), None, "{text:?}");
+        }
+        assert_eq!(
+            strip_compact_paste_marker(&format!("[PastedContent{}0chars]", usize::MAX)),
+            None
+        );
+    }
+
+    #[test]
+    fn raw_paste_markers_keep_their_broad_partial_prefix() {
+        assert!(MuseTerminalAdapter::starts_with_paste_marker(
+            "[Pasted Content"
+        ));
+        assert!(MuseTerminalAdapter::contains_paste_marker(
+            "x [Pasted Content 2"
+        ));
+        assert!(!MuseTerminalAdapter::starts_with_paste_marker(
+            "x [Pasted Content 2"
+        ));
+        assert!(!MuseTerminalAdapter::contains_paste_marker(
+            "[PastedContent2chars]"
         ));
     }
 

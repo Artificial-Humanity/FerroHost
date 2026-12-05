@@ -3,12 +3,11 @@ use std::path::Path;
 
 use ferrohost_adapter_support::settings::read_bounded_regular_file;
 use ferrohost_contracts::{Doctor, VendorDoctorContext, VendorUpdateStatus, valid_release_version};
+use ferrohost_muse_terminal::AUTO_UPDATE_DISABLED_ENV;
 
 /// Passive version and CLI update evidence for Muse Code.
 #[derive(Debug)]
 pub struct MuseVersionAdapter;
-
-const AUTO_UPDATE_DISABLED: (&str, &str) = ("MUSE_NO_AUTO_UPDATE", "1");
 
 impl Doctor for MuseVersionAdapter {
     fn vendor_id(&self) -> &'static str {
@@ -16,11 +15,11 @@ impl Doctor for MuseVersionAdapter {
     }
 
     fn auto_update_disable_env(&self) -> Option<(&'static str, &'static str)> {
-        Some(AUTO_UPDATE_DISABLED)
+        Some(AUTO_UPDATE_DISABLED_ENV)
     }
 
     fn configured_cli_updates(&self, context: &VendorDoctorContext<'_>) -> VendorUpdateStatus {
-        let (key, disabled) = AUTO_UPDATE_DISABLED;
+        let (key, disabled) = AUTO_UPDATE_DISABLED_ENV;
         // The native launcher suppresses the updater only on an exact string match.
         VendorUpdateStatus::from_enabled(context.var(key).is_none_or(|value| value != disabled))
     }

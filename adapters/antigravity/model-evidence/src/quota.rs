@@ -56,6 +56,138 @@ pub struct UserStatusQuota {
     pub models: Vec<ModelQuota>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct LiveBucket {
+    id: String,
+    window: String,
+    used_percent: f64,
+    resets_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct LiveModelQuota {
+    model_id: String,
+    used_percent: f64,
+    resets_at_ms: Option<u64>,
+}
+
+/// Quota evidence from both native language-server responses, with normalized reset times.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LiveQuota {
+    buckets: Vec<LiveBucket>,
+    models: Vec<LiveModelQuota>,
+    tier: Option<String>,
+}
+
+/// One applicable native quota window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveQuotaWindow {
+    pub used_percent: f64,
+    pub window_minutes: u64,
+    pub resets_at_ms: Option<u64>,
+}
+
+/// The plan tier and remaining active windows for a selected model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SelectedQuota<'a> {
+    pub tier: Option<&'a str>,
+    pub primary_window: Option<LiveQuotaWindow>,
+    pub secondary_window: Option<LiveQuotaWindow>,
+}
+
+impl LiveQuota {
+    /// Decode both responses with the caller's reset timestamp normalization.
+    pub fn from_responses(
+        summary: Option<&str>,
+        status: Option<&str>,
+        parse_reset_ms: impl Fn(&str) -> Option<u64>,
+    ) -> Self {
+        let buckets = summary
+            .and_then(parse_summary)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|bucket| LiveBucket {
+                id: bucket.id,
+                window: bucket.window,
+                used_percent: bucket.used_percent,
+                resets_at_ms: bucket.reset_time.as_deref().and_then(&parse_reset_ms),
+            })
+            .collect();
+        let status = status.and_then(parse_user_status).unwrap_or_default();
+        let models = status
+            .models
+            .into_iter()
+            .map(|model| LiveModelQuota {
+                model_id: model.model_id,
+                used_percent: model.used_percent,
+                resets_at_ms: model.reset_time.as_deref().and_then(&parse_reset_ms),
+            })
+            .collect();
+        Self {
+            buckets,
+            models,
+            tier: status.tier,
+        }
+    }
+
+    /// Whether both responses contained no plan, buckets or model limits.
+    pub fn is_empty(&self) -> bool {
+        self.tier.is_none() && self.buckets.is_empty() && self.models.is_empty()
+    }
+
+    /// Select the first active windows from the model's shared quota family.
+    pub fn select(&self, model: Option<&str>, now_ms: u64) -> Option<SelectedQuota<'_>> {
+        let is_live = |reset: Option<u64>| reset.is_none_or(|r| r > now_ms);
+        let prefix = match model {
+            Some(m) if m.starts_with("claude-") || m.starts_with("gpt-") => "3p-",
+            _ => "gemini-",
+        };
+        let window = |name: &str, window_minutes| {
+            self.buckets
+                .iter()
+                .find(|b| b.id.starts_with(prefix) && b.window == name && is_live(b.resets_at_ms))
+                .map(|b| LiveQuotaWindow {
+                    used_percent: b.used_percent,
+                    window_minutes,
+                    resets_at_ms: b.resets_at_ms,
+                })
+        };
+        let mut primary_window = window("5h", 300);
+        let secondary_window = window("weekly", 10_080);
+        // Consider only the first exact or thinking-suffixed model entry. It replaces the
+        // shared 5h bucket only with a future reset later than the shared reset, if known.
+        if let Some(entry) = model.and_then(|model| self.model_quota(model))
+            && is_live(entry.resets_at_ms)
+            && entry.resets_at_ms > primary_window.as_ref().and_then(|w| w.resets_at_ms)
+        {
+            primary_window = Some(LiveQuotaWindow {
+                used_percent: entry.used_percent,
+                window_minutes: 300,
+                resets_at_ms: entry.resets_at_ms,
+            });
+        }
+        if self.tier.is_none() && primary_window.is_none() && secondary_window.is_none() {
+            return None;
+        }
+        Some(SelectedQuota {
+            tier: self.tier.as_deref(),
+            primary_window,
+            secondary_window,
+        })
+    }
+
+    fn model_quota(&self, model: &str) -> Option<&LiveModelQuota> {
+        self.models.iter().find(|entry| {
+            entry.model_id == model
+                || entry
+                    .model_id
+                    .strip_prefix(model)
+                    .and_then(|rest| rest.strip_prefix('-'))
+                    .is_some_and(super::is_effort)
+        })
+    }
+}
+
 /// Protobuf JSON omits zero. A present reset field supplies that default when
 /// the remaining fraction is missing or is not a JSON number.
 fn used_percent_of(entry: &Value) -> Option<f64> {
@@ -153,6 +285,65 @@ fn parse_model_quotas(status: &Value) -> Vec<ModelQuota> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_windows_preserve_native_order_and_reset_boundaries() {
+        let summary = r#"{"groups":[{"buckets":[
+            {"bucketId":"Gemini-5h","remainingFraction":0},
+            {"bucketId":"gemini-first-5h","remainingFraction":0,"resetTime":"100"},
+            {"bucketId":"gemini-second-5h","remainingFraction":0.75},
+            {"bucketId":"gemini-third-5h","remainingFraction":1,"resetTime":"999"},
+            {"bucketId":"gemini-weekly","remainingFraction":0.5,"resetTime":"invalid"},
+            {"bucketId":"3p-5h","remainingFraction":0.5,"resetTime":"550"}
+        ]}]}"#;
+        let status = r#"{"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[
+            {"modelId":"gemini-demo-extra","quotaInfo":{"remainingFraction":0}},
+            {"modelId":"gemini-demo-medium","quotaInfo":{"remainingFraction":0.25,"resetTime":"200"}},
+            {"modelId":"gemini-demo","quotaInfo":{"remainingFraction":1,"resetTime":"300"}},
+            {"modelId":"gemini-expired-low","quotaInfo":{"remainingFraction":0,"resetTime":"100"}},
+            {"modelId":"gemini-expired","quotaInfo":{"remainingFraction":1,"resetTime":"400"}},
+            {"modelId":"gemini-unknown-high","quotaInfo":{"remainingFraction":0,"resetTime":"invalid"}},
+            {"modelId":"gemini-unknown","quotaInfo":{"remainingFraction":1,"resetTime":"400"}},
+            {"modelId":"claude-demo-low","quotaInfo":{"remainingFraction":0,"resetTime":"550"}}
+        ]}}}"#;
+        let live = LiveQuota::from_responses(Some(summary), Some(status), |text| text.parse().ok());
+        let window = |used_percent, window_minutes, resets_at_ms| {
+            Some(LiveQuotaWindow {
+                used_percent,
+                window_minutes,
+                resets_at_ms,
+            })
+        };
+        let shared = live.select(None, 100).unwrap();
+        assert_eq!(shared.primary_window, window(25.0, 300, None));
+        assert_eq!(shared.secondary_window, window(50.0, 10_080, None));
+        assert_eq!(
+            live.select(None, 99).unwrap().primary_window,
+            window(100.0, 300, Some(100))
+        );
+        for model in ["gemini-expired", "gemini-unknown", "Claude-demo"] {
+            assert_eq!(live.select(Some(model), 100), Some(shared), "{model}");
+        }
+        let specific = live.select(Some("gemini-demo"), 100).unwrap();
+        assert_eq!(specific.primary_window, window(75.0, 300, Some(200)));
+        assert_eq!(specific.secondary_window, shared.secondary_window);
+        let models_only = LiveQuota::from_responses(None, Some(status), |text| text.parse().ok());
+        assert!(!models_only.is_empty());
+        assert_eq!(models_only.select(None, 100), None);
+        assert_eq!(
+            models_only
+                .select(Some("gemini-demo"), 100)
+                .unwrap()
+                .primary_window,
+            specific.primary_window
+        );
+        for model in ["claude-demo", "gpt-demo"] {
+            let third_party = live.select(Some(model), 100).unwrap();
+            assert_eq!(third_party.primary_window, window(50.0, 300, Some(550)));
+            assert_eq!(third_party.secondary_window, None);
+            assert_eq!(live.select(Some(model), 550), None);
+        }
+    }
 
     #[test]
     fn preserves_reset_text_and_uses_field_presence_for_missing_fractions() {

@@ -1,8 +1,109 @@
-//! Native display, model, token, and quota evidence from Muse transcript rows.
+//! Native user intent, display, model, token, and quota evidence from Muse transcript rows.
 
 use serde_json::Value;
 
 const RUNTIME_SESSION_TYPE: &str = "runtime.session";
+const ACCEPTED_USER_INTENT_TYPE: &str = "runtime.user_intent.accepted";
+
+/// Recognize a parsed accepted-user-intent event even when its payload is absent.
+pub fn is_accepted_user_intent(row: &Value) -> bool {
+    row.get("payload_type").and_then(Value::as_str) == Some(ACCEPTED_USER_INTENT_TYPE)
+}
+
+/// Project user-side model messages in source order using the caller's identity text rules.
+/// The envelope can carry identity evidence with any event kind. Callers can narrow the
+/// eligible events before projecting the messages.
+pub fn identity_model_messages_text(
+    row: &Value,
+    mut project_content: impl FnMut(&Value) -> Option<String>,
+) -> Option<String> {
+    let parts: Vec<String> = row
+        .pointer("/payload/model_messages")?
+        .as_array()?
+        .iter()
+        .filter(|message| {
+            message
+                .get("role")
+                .and_then(Value::as_str)
+                .is_none_or(|role| role.eq_ignore_ascii_case("user"))
+        })
+        .filter_map(|message| message.get("content").and_then(&mut project_content))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Extract the nonempty text forms from a Muse accepted user intent JSONL row.
+/// This is the delivery evidence view, with exact user roles and text block tags.
+pub fn accepted_user_intent_texts(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    // Keep the delivery scan's literal prefilter before decoding the event.
+    if !trimmed.contains(ACCEPTED_USER_INTENT_TYPE) {
+        return Vec::new();
+    }
+    let Ok(row) = serde_json::from_str::<Value>(trimmed) else {
+        return Vec::new();
+    };
+    if !is_accepted_user_intent(&row) {
+        return Vec::new();
+    }
+    let Some(payload) = row.get("payload") else {
+        return Vec::new();
+    };
+    let mut texts = Vec::new();
+    if let Some(text) = payload.get("text").and_then(Value::as_str)
+        && !text.is_empty()
+    {
+        texts.push(text.to_string());
+    }
+    if let Some(messages) = payload.get("model_messages").and_then(Value::as_array) {
+        let mut message_parts = Vec::new();
+        for message in messages {
+            let role_ok = message
+                .get("role")
+                .and_then(Value::as_str)
+                .is_none_or(|r| r == "user");
+            if !role_ok {
+                continue;
+            }
+            match message.get("content") {
+                Some(Value::String(text)) if !text.is_empty() => {
+                    message_parts.push(text.to_string());
+                }
+                Some(Value::Array(blocks)) => {
+                    let mut block_parts = Vec::new();
+                    for block in blocks {
+                        let kind_ok = block
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .is_none_or(|k| k == "text");
+                        let type_ok = block
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_none_or(|t| t == "text");
+                        if kind_ok
+                            && type_ok
+                            && let Some(t) = block.get("text").and_then(Value::as_str)
+                            && !t.is_empty()
+                        {
+                            block_parts.push(t);
+                        }
+                    }
+                    if !block_parts.is_empty() {
+                        message_parts.push(block_parts.join("\n"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !message_parts.is_empty() {
+            let joined = message_parts.join("\n");
+            if !texts.contains(&joined) {
+                texts.push(joined);
+            }
+        }
+    }
+    texts
+}
 
 /// Display fields from one parsed Muse transcript row.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,7 +124,7 @@ pub enum DisplayEvent<'a> {
 /// Decode the exact native row types used in transcript display.
 pub fn display_event(row: &Value) -> Option<DisplayEvent<'_>> {
     match row.get("payload_type").and_then(Value::as_str)? {
-        "runtime.user_intent.accepted" => {
+        ACCEPTED_USER_INTENT_TYPE => {
             let messages = row.pointer("/payload/model_messages")?.as_array()?;
             let contents = messages.iter().filter_map(|message| message.get("content"));
             Some(DisplayEvent::UserIntent(contents.collect()))
@@ -120,6 +221,39 @@ pub fn quota_events(transcript: &str) -> impl Iterator<Item = QuotaEvent> + '_ {
             _ => None,
         }
     })
+}
+
+/// The latest active subscription exhaustion reported by a Muse transcript.
+#[derive(Debug, PartialEq, Eq)]
+pub struct QuotaExhaustion {
+    pub reason: String,
+    pub resets_at_ms: Option<u64>,
+    pub observed_at_ms: Option<u64>,
+}
+
+/// Track exhaustion in file order. Completion clears it, and only the latest
+/// remaining failure is checked for expiry against the caller's clock.
+pub fn latest_quota_exhaustion(
+    transcript: &str,
+    now_ms: u64,
+    mut parse_observed_timestamp: impl FnMut(&Value) -> Option<u64>,
+    mut parse_reset_timestamp: impl FnMut(&str) -> Option<u64>,
+) -> Option<QuotaExhaustion> {
+    let mut exhaustion = None;
+    for event in quota_events(transcript) {
+        exhaustion = match event {
+            QuotaEvent::ModelCompleted => None,
+            QuotaEvent::Exhausted {
+                reason,
+                observed_at,
+            } => Some(QuotaExhaustion {
+                resets_at_ms: reset_token_from_reason(&reason).and_then(&mut parse_reset_timestamp),
+                reason,
+                observed_at_ms: observed_at.as_ref().and_then(&mut parse_observed_timestamp),
+            }),
+        };
+    }
+    exhaustion.filter(|current| current.resets_at_ms.is_none_or(|reset| reset > now_ms))
 }
 
 /// Extract the first reset token from an exhaustion reason for the caller to parse.
@@ -235,6 +369,56 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn identity_model_messages_project_only_user_side_content_in_order() {
+        let row = json!({"payload_type": "another.event", "payload": {"model_messages": [
+            {"role": "assistant", "content": "excluded"},
+            {"role": "USER", "content": "first"},
+            {"content": null},
+            {"role": 7, "content": ""},
+            {"role": "user"},
+            {"role": "user", "content": "last"}
+        ]}});
+        let mut projected = Vec::new();
+        let text = identity_model_messages_text(&row, |content| {
+            projected.push(content.clone());
+            content.as_str().map(str::to_owned)
+        });
+        assert_eq!(
+            projected,
+            [json!("first"), Value::Null, json!(""), json!("last")]
+        );
+        assert_eq!(text.as_deref(), Some("first\n\nlast"));
+        assert_eq!(identity_model_messages_text(&row, |_| None), None);
+    }
+
+    #[test]
+    fn display_intent_keeps_content_from_all_roles_in_order() {
+        let row = serde_json::json!({
+            "payload_type": "runtime.user_intent.accepted",
+            "payload": {
+                "text": "delivery text only",
+                "model_messages": [
+                    {"role": "assistant", "content": "assistant text"},
+                    {"role": "USER", "content": [{"text": "block"}]},
+                    {"role": "user", "content": ""},
+                    {"role": "user", "content": null},
+                    {"role": "user"}
+                ]
+            }
+        });
+        let contents =
+            [0, 1, 2, 3].map(|index| &row["payload"]["model_messages"][index]["content"]);
+        assert_eq!(
+            display_event(&row),
+            Some(DisplayEvent::UserIntent(contents.to_vec()))
+        );
+        assert_eq!(
+            display_event(&serde_json::json!({"payload_type": "runtime.user_intent.accepted"})),
+            None
+        );
+    }
+
+    #[test]
     fn display_requires_run_rows_and_uses_exact_completion_status() {
         let row = |kind, event| json!({"payload_type": "runtime.session", "payload": {"kind": kind, "event": event}});
         let completed = json!({"kind": "terminal", "terminal": "completed"});
@@ -304,6 +488,53 @@ mod tests {
             Some("2099-01-01T00:00:00Z.")
         );
         assert_eq!(reset_token_from_reason("quota resets at   "), None);
+    }
+
+    #[test]
+    fn quota_timeline_replaces_exhaustion_before_applying_expiry() {
+        let row = |event| json!({"payload_type": "runtime.session", "payload": {"event": event}});
+        let failure = |kind, reason| row(json!({"kind": kind, "reason": reason}));
+        let mut first = failure("failed", "Subscription quota exhausted, resets at 50");
+        first["recorded_at"] = json!(90);
+        let latest_reason = " Subscription quota exhausted, resets at 30 ";
+        let mut latest = failure("model_failure_terminal_intent", latest_reason);
+        latest["timestamp"] = json!("70");
+        let transcript = format!("{first}\n{latest}\n");
+        let current = |raw: &str, now_ms| {
+            latest_quota_exhaustion(
+                raw,
+                now_ms,
+                |value| value.as_u64().or_else(|| value.as_str()?.parse().ok()),
+                |token| token.parse().ok(),
+            )
+        };
+        assert_eq!(
+            current(&transcript, 29),
+            Some(QuotaExhaustion {
+                reason: latest_reason.to_string(),
+                resets_at_ms: Some(30),
+                observed_at_ms: Some(70),
+            }),
+        );
+        assert_eq!(current(&transcript, 30), None);
+        assert_eq!(current(&transcript, 31), None);
+
+        let unknown_reason = "Subscription quota exhausted, resets at invalid";
+        let mut unknown = failure("failed", unknown_reason);
+        unknown["recorded_at"] = Value::Null;
+        unknown["timestamp"] = json!(60);
+        let completed = row(json!({"kind": "model_completed"}));
+        let replaced = format!("{transcript}{unknown}\n");
+        let cleared = format!("{replaced}{completed}\n");
+        let resumed = format!("{cleared}{unknown}");
+        let exhaustion_without_times = Some(QuotaExhaustion {
+            reason: unknown_reason.to_string(),
+            resets_at_ms: None,
+            observed_at_ms: None,
+        });
+        assert_eq!(current(&replaced, 29), exhaustion_without_times);
+        assert_eq!(current(&cleared, 29), None);
+        assert_eq!(current(&resumed, 29), exhaustion_without_times);
     }
 
     #[test]

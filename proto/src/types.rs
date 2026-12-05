@@ -387,6 +387,17 @@ pub enum ChildState {
     CleanupComplete(ChildRecord),
 }
 
+impl ChildState {
+    /// Borrow the native child record from any lifecycle state.
+    pub fn record(&self) -> &ChildRecord {
+        match self {
+            Self::Running(record) | Self::LeaderExited(record) | Self::CleanupComplete(record) => {
+                record
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedChild {
     pub state: ChildState,
@@ -805,4 +816,36 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         diff |= a ^ b;
     }
     diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_state_record_preserves_the_native_facts_in_every_variant() {
+        let running = ChildRecord {
+            session: SessionId::new("Ada").unwrap(),
+            session_epoch: SessionEpoch(17),
+            kind: SpawnKind::Pipe,
+            pid: 123,
+            input: InputState::Writable,
+            started_at_ms: 1_000,
+            exit: None,
+            consumer_stalled: true,
+        };
+        let exited = ChildRecord {
+            exit: Some(ChildExit {
+                code: None,
+                signal: Some(15),
+            }),
+            ..running.clone()
+        };
+        assert_eq!(ChildState::Running(running.clone()).record(), &running);
+        assert_eq!(ChildState::LeaderExited(exited.clone()).record(), &exited);
+        assert_eq!(
+            ChildState::CleanupComplete(exited.clone()).record(),
+            &exited
+        );
+    }
 }

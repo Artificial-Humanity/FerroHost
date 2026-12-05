@@ -15,27 +15,25 @@ use ferrohost_adapter_support::catalog::{
     ModelList, ParseError, ParseReport, ParsedCatalog, SkipReason, SkippedRow, context_window,
     effort, label, parse_efforts, trimmed_id,
 };
-use ferrohost_codex_model_evidence::{ModelCacheRow, model_rows};
+use ferrohost_codex_model_evidence::{
+    BUILT_IN_MODEL_IDS, DEFAULT_MODEL_CACHE_PATH, ModelCacheRow, model_rows,
+};
 use ferrohost_contracts::{
-    Adapter, AdapterDescriptor, Catalog, CatalogContext, ColourToken, EffortOption,
-    MAX_JSON_SAFE_INTEGER, ModelOption, Provenance, VendorAdapterError, VendorCatalog,
+    Adapter, AdapterDescriptor, AutoApproval, Catalog, CatalogContext, CatalogPermissionMetadata,
+    ColourToken, EffortOption, MAX_JSON_SAFE_INTEGER, ModelOption, PermissionAxis, Posture,
+    Provenance, SandboxChoice, TailoredPermissionPreset, TailoredPresetNote, VendorAdapterError,
+    VendorCatalog,
 };
 use serde_json::Value;
 
-/// The model cache the Codex CLI writes, relative to the home directory.
-const CODEX_MODELS_CACHE: &str = ".codex/models_cache.json";
-
-/// Models offered when the CLI cache is unavailable, in display order.
-const CODEX_BUILT_IN_MODELS: [&str; 5] = [
-    "gpt-6.1-terra",
-    "gpt-6.1-sol",
-    "gpt-6-astra",
-    "gpt-6-sol",
-    "gpt-6-luna",
-];
-
 /// Efforts offered for each built-in model. Codex chooses an effort for an unpinned launch.
 const CODEX_BUILT_IN_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+const CODEX_APPROVAL_NOTES: &[TailoredPresetNote] = &[
+    TailoredPresetNote::HostedWritableRoots,
+    TailoredPresetNote::Text("Codex settings govern MCP approvals."),
+    TailoredPresetNote::VendorSettings,
+];
 
 /// Codex models and efforts from the CLI's model cache, with a built-in fallback.
 /// The application supplies portable permission choices separately. The cache has no maximum
@@ -46,6 +44,62 @@ pub struct CodexCatalogAdapter {
 }
 
 impl CodexCatalogAdapter {
+    /// Native launch facts and candidate presets for the permission catalog compiler.
+    pub const PERMISSION_METADATA: CatalogPermissionMetadata = CatalogPermissionMetadata {
+        remote_app_server: true,
+        tailored_presets: &Self::TAILORED_PERMISSION_PRESETS,
+    };
+
+    /// Codex's workspace approval modes, including the original reviewer-inheriting preset. The
+    /// pinned choices share a workspace sandbox and differ in who reviews eligible requests.
+    /// None pins network access, writable roots or command rules.
+    const TAILORED_PERMISSION_PRESETS: [TailoredPermissionPreset; 3] = [
+        TailoredPermissionPreset {
+            id: "codex-accept-edits",
+            label: "Use Codex approval settings",
+            description: "Edits files and runs commands in the workspace sandbox. The reviewer follows \
+                          Codex settings.",
+            notes: CODEX_APPROVAL_NOTES,
+            posture: Posture::AcceptEdits,
+            sandbox: SandboxChoice::VendorDefault,
+            auto_approval: None,
+            describes: &[
+                (PermissionAxis::Posture, &["-a", "on-request"]),
+                (PermissionAxis::Sandbox, &["-s", "workspace-write"]),
+            ],
+        },
+        TailoredPermissionPreset {
+            id: "codex-ask-for-approval",
+            label: "Ask for approval",
+            description: "Uses the workspace sandbox and asks you to review eligible approval requests.",
+            notes: CODEX_APPROVAL_NOTES,
+            posture: Posture::Auto,
+            sandbox: SandboxChoice::VendorDefault,
+            auto_approval: Some(AutoApproval::AskHuman),
+            describes: &[
+                (
+                    PermissionAxis::ApprovalReviewer,
+                    &["-c", r#"approvals_reviewer="user""#],
+                ),
+                (PermissionAxis::Sandbox, &["-s", "workspace-write"]),
+            ],
+        },
+        TailoredPermissionPreset {
+            id: "codex-approve-for-me",
+            label: "Approve for me",
+            description: "Uses the workspace sandbox and sends eligible approval requests to Codex's \
+                          automatic reviewer.",
+            notes: CODEX_APPROVAL_NOTES,
+            posture: Posture::Auto,
+            sandbox: SandboxChoice::VendorDefault,
+            auto_approval: Some(AutoApproval::VendorReviewer),
+            describes: &[
+                (PermissionAxis::Posture, &["--approve-for-me"]),
+                (PermissionAxis::Sandbox, &["--approve-for-me"]),
+            ],
+        },
+    ];
+
     /// Send diagnostics after a successful parse, including an empty list that falls back to
     /// the built-in models. Missing caches, failed reads and failed parses do not report.
     pub fn with_parse_report(report_parse: fn(&ParseReport)) -> Self {
@@ -71,7 +125,7 @@ impl Catalog for CodexCatalogAdapter {
 
     fn built_in(&self) -> VendorCatalog {
         codex_catalog(
-            CODEX_BUILT_IN_MODELS
+            BUILT_IN_MODEL_IDS
                 .into_iter()
                 .map(|id| ModelOption {
                     id: id.to_owned(),
@@ -94,12 +148,12 @@ impl Catalog for CodexCatalogAdapter {
     /// ever put in an error.
     fn catalog(&self, cx: &CatalogContext<'_>) -> Result<VendorCatalog, VendorAdapterError> {
         let vendor = self.vendor_id();
-        let Some((bytes, meta)) = read_cache_file(cx, vendor, CODEX_MODELS_CACHE)? else {
+        let Some((bytes, meta)) = read_cache_file(cx, vendor, DEFAULT_MODEL_CACHE_PATH)? else {
             return Ok(self.built_in());
         };
         let protocol = |problem: &str| VendorAdapterError::Protocol {
             vendor: vendor.to_owned(),
-            reason: format!("codex model cache `~/{CODEX_MODELS_CACHE}` {problem}"),
+            reason: format!("codex model cache `~/{DEFAULT_MODEL_CACHE_PATH}` {problem}"),
         };
         let parsed = parse_codex_models_cache(&bytes).map_err(|error| {
             protocol(match error {

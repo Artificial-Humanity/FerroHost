@@ -1,6 +1,7 @@
-//! Render native Grok Build arguments for permission choices the caller already made.
+//! Read native Grok Build permission settings and render caller-selected permissions.
 
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
+use ferrohost_tool_permission_syntax::{Dialect, Effect, Rule, Translation, file_tool_rule};
 
 /// Native transports and automatic reviewer choices supported by the permission compiler.
 pub const PERMISSION_SUPPORT: NativePermissionSupport =
@@ -12,9 +13,32 @@ pub const PROTECTED_SETTINGS_GLOBS: &[&str] = &[".grok/config.toml"];
 /// Workspace globs for Grok's tool configuration.
 pub const PROTECTED_TOOL_CONFIG_GLOBS: &[&str] = &[".grok/**", ".mcp.json"];
 
+const WRITE_TOOLS: [&str; 2] = ["Edit", "Write"];
+const RULE_DIALECT: Dialect = Dialect::new(
+    &WRITE_TOOLS,
+    PROTECTED_SETTINGS_GLOBS,
+    PROTECTED_TOOL_CONFIG_GLOBS,
+    "emulation: the vendor has no protected-path rule; Edit/Write rules bind those tools only",
+);
+
+/// Render a native tool rule using Grok's file tools and protected paths.
+pub fn render_rule(rule: Rule<'_>, effect: Effect) -> Translation {
+    RULE_DIALECT.render(rule, effect)
+}
+
+/// A literal `[ui] yolo = true` takes precedence over the configured permission mode.
+pub fn configured_permission_mode(config: &toml::Table) -> Option<&str> {
+    let ui = config.get("ui")?.as_table()?;
+    if ui.get("yolo").and_then(toml::Value::as_bool) == Some(true) {
+        return Some("yolo");
+    }
+    let mode = ui.get("permission_mode")?.as_str()?.trim();
+    (!mode.is_empty()).then_some(mode)
+}
+
 /// Render both file-write forms. Grok has no verified folding of `Write` into `Edit`.
 pub fn write_rules(path: &str) -> [String; 2] {
-    [format!("Edit({path})"), format!("Write({path})")]
+    WRITE_TOOLS.map(|tool| file_tool_rule(tool, path))
 }
 
 /// The native switch for disabling web search.

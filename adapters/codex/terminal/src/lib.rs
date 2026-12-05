@@ -1,13 +1,25 @@
-//! Shared interactive launch behavior for the native Codex terminal.
+//! Native Codex terminal launch, delivery syntax, and screen evidence.
 
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{Adapter, Launch, LaunchSpec, Screen, TerminalLaunch};
+use ferrohost_contracts::{
+    Adapter, ComposerGeometry, Launch, LaunchSpec, ReadinessEvidence, Screen, TerminalLaunch,
+};
+
+pub mod delivery;
+pub mod screen;
 
 /// Default Codex executable name.
 pub const CODEX_BINARY: &str = "codex";
+/// Arguments to run the Codex CLI's own updater.
+pub const SELF_UPDATE_ARGS: &[&str] = &["update"];
 /// Environment override for the Codex executable.
 pub const CODEX_BINARY_ENV_VAR: &str = "FL_WIRE_CODEX_BIN";
 const REMOTE_CONTROL_ARGS: [&str; 2] = ["--remote", "unix://"];
+
+/// Arguments for the shared Codex app-server client when the launch opts into it.
+pub fn remote_app_server_args(remote_control: bool) -> Option<[&'static str; 2]> {
+    remote_control.then_some(REMOTE_CONTROL_ARGS)
+}
 
 /// Append Codex's shared remote, model, and effort argument groups.
 pub fn extend_launch_options(
@@ -16,8 +28,8 @@ pub fn extend_launch_options(
     model: Option<&str>,
     effort: Option<&str>,
 ) {
-    if remote_control {
-        argv.extend(REMOTE_CONTROL_ARGS.map(str::to_owned));
+    if let Some(args) = remote_app_server_args(remote_control) {
+        argv.extend(args.map(str::to_owned));
     }
     if let Some(model) = model {
         argv.extend(["--model".to_owned(), model.to_owned()]);
@@ -33,6 +45,14 @@ pub fn extend_launch_options(
 /// Native launch behavior for the interactive `codex` CLI.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CodexTerminalAdapter;
+
+impl CodexTerminalAdapter {
+    /// Native geometry used to locate the terminal composer.
+    pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::PromptBeforeFooter;
+
+    /// Whether the composer expects bracketed paste for inserted text.
+    pub const COMPOSER_PASTE_BRACKETED: bool = true;
+}
 
 impl Adapter for CodexTerminalAdapter {
     fn vendor_id(&self) -> &'static str {
@@ -56,7 +76,11 @@ impl Launch for CodexTerminalAdapter {
     }
 }
 
-impl Screen for CodexTerminalAdapter {}
+impl Screen for CodexTerminalAdapter {
+    fn readiness_evidence(&self, normalized_screen: &str) -> Option<ReadinessEvidence> {
+        Some(screen::readiness_evidence(normalized_screen))
+    }
+}
 
 impl TerminalLaunch for CodexTerminalAdapter {
     fn binary_env_var(&self) -> Option<&str> {

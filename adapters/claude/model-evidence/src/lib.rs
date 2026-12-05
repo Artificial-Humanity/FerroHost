@@ -224,6 +224,42 @@ impl<'a> ModelSettings<'a> {
     }
 }
 
+/// The selected model and effort. A model supplied by settings is a global default.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedModel {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub model_is_default: bool,
+}
+
+/// Resolve decoded Claude evidence. The caller supplies whether the settings file is newer.
+pub fn resolve_model(
+    transcript: Option<(String, Option<String>)>,
+    settings: Option<&ModelSettings<'_>>,
+    settings_newer: bool,
+) -> ResolvedModel {
+    let settings_model = settings.and_then(ModelSettings::model);
+    let settings_effort = |model: &str| settings.and_then(|s| s.effort_for(model));
+    let (model, effort, model_is_default) = match (transcript, settings_model) {
+        (Some((signal, effort)), Some(model)) if settings_newer => {
+            // A transcript command's effort can survive only for the same model.
+            let effort = settings_effort(model).or(effort.filter(|_| signal == model));
+            (Some(model.to_owned()), effort, true)
+        }
+        (Some((model, effort)), _) => {
+            let effort = effort.or_else(|| settings_effort(&model));
+            (Some(model), effort, false)
+        }
+        (None, Some(model)) => (Some(model.to_owned()), settings_effort(model), true),
+        (None, None) => (None, None, false),
+    };
+    ResolvedModel {
+        model,
+        effort,
+        model_is_default,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,5 +335,91 @@ mod tests {
         settings["modelSettings"]["claude-opus-5-5"]["effortLevel"] = json!("");
         let decoded = ModelSettings::decode(&settings);
         assert_eq!(decoded.effort_for(opus).as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn model_selection_resolves_effort_for_the_winning_model() {
+        let opus = "claude-opus-5-5";
+        let sonnet = "claude-sonnet-5-5";
+        let newer_opus = json!({"model": "Opus 5.5"});
+        let newer_opus_with_effort = json!({
+            "model": "Opus 5.5",
+            "modelSettings": {"Opus 5.5": {"effortLevel": "low"}}
+        });
+        let newer_sonnet = json!({"model": "sonnet"});
+        let only_effort = json!({"model": "bad\u{7}model", "effortLevel": "low"});
+        let transcript = |effort| {
+            latest_transcript_signal(
+                &json!({
+                    "message": {"model": "claude-opus-5-5-20261001"},
+                    "effort": effort,
+                })
+                .to_string(),
+            )
+        };
+        let cases = [
+            (
+                "newer settings for the same normalized model carry the transcript's effort",
+                transcript(Some("high")),
+                &newer_opus,
+                true,
+                (Some(opus), Some("high"), true),
+            ),
+            (
+                "newer settings effort supersedes the transcript's effort",
+                transcript(Some("high")),
+                &newer_opus_with_effort,
+                true,
+                (Some(opus), Some("low"), true),
+            ),
+            (
+                "newer settings for a different model discard transcript effort",
+                transcript(Some("high")),
+                &newer_sonnet,
+                true,
+                (Some(sonnet), None, true),
+            ),
+            (
+                "transcript effort wins when settings are not newer",
+                transcript(Some("high")),
+                &newer_opus_with_effort,
+                false,
+                (Some(opus), Some("high"), false),
+            ),
+            (
+                "invalid settings model still permits global effort on a live model",
+                transcript(None),
+                &only_effort,
+                true,
+                (Some(opus), Some("low"), false),
+            ),
+            (
+                "global effort alone does not name a model or effort without a transcript signal",
+                None,
+                &only_effort,
+                true,
+                (None, None, false),
+            ),
+            (
+                "settings alone are a default regardless of recency",
+                None,
+                &newer_opus_with_effort,
+                false,
+                (Some(opus), Some("low"), true),
+            ),
+        ];
+        for (name, transcript, settings, newer, expected) in cases {
+            let settings = ModelSettings::decode(settings);
+            let resolved = resolve_model(transcript, Some(&settings), newer);
+            assert_eq!(
+                (
+                    resolved.model.as_deref(),
+                    resolved.effort.as_deref(),
+                    resolved.model_is_default,
+                ),
+                expected,
+                "{name}",
+            );
+        }
     }
 }

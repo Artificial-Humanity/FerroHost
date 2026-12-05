@@ -2,7 +2,55 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
+
+mod direct_binding;
+mod filesystem;
+
+pub use direct_binding::{
+    DirectRouteBinding, LEGACY_ID_FIELDS, LEGACY_PID_FIELD, LEGACY_TEXT_FIELDS,
+    LEGACY_THREAD_NAME_FIELD, LEGACY_TYPED_FIELDS,
+};
+
+pub use filesystem::{SessionIndex, read_session_index, rollout_files};
+
+/// Canonical vendor name for a persisted route envelope.
+pub const VENDOR_ID: &str = "codex";
+
+const ROLLOUT_PREFIX: &str = "rollout-";
+
+/// Read the hook's thread ID field, preserving presence for non-string values.
+pub fn hook_session_field(payload: &Value) -> Option<&Value> {
+    payload.get("thread_id")
+}
+
+/// Match the Codex hook's case-sensitive marker in a lossy transcript path string.
+pub fn hook_transcript_path_matches(path: &str) -> bool {
+    has_transcript_path_marker(path)
+}
+
+/// Match the case-sensitive Codex marker in a lossy transcript path string.
+pub fn has_transcript_path_marker(path: &str) -> bool {
+    path.contains(".codex")
+}
+
+/// Match the native rollout prefix on a UTF-8 basename, independently of its extension.
+pub fn has_rollout_filename(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(ROLLOUT_PREFIX))
+}
+
+/// Prefix accepted before a native ID in legacy session lookups.
+pub const LEGACY_SESSION_ID_PREFIX: &str = "codex-";
+
+/// Native payload of a persisted Codex route. The envelope carries the thread ID.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersistedRoutePayload {
+    pub cwd: Option<PathBuf>,
+}
 
 /// Environment marker naming the Codex sandbox.
 pub const SANDBOX_ENV: &str = "CODEX_SANDBOX";
@@ -96,7 +144,7 @@ pub fn rollout_route_metadata(path: &Path, head: &str) -> (String, Option<PathBu
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("");
-        if let Some(rest) = stem.strip_prefix("rollout-")
+        if let Some(rest) = stem.strip_prefix(ROLLOUT_PREFIX)
             && let Some(tail) = rest.get(rest.len().saturating_sub(36)..)
             && tail.len() == 36
         {
@@ -126,7 +174,7 @@ pub fn usage_transcript_root(home: &Path) -> PathBuf {
 /// Return the trailing filename bytes for Usage to validate as a UUID.
 /// Usage keys are inferred from the filename regardless of rollout metadata.
 pub fn usage_rollout_uuid_candidate(name: &str) -> Option<&str> {
-    if !name.starts_with("rollout-") {
+    if !name.starts_with(ROLLOUT_PREFIX) {
         return None;
     }
     let stem = name.strip_suffix(".jsonl")?;
@@ -136,6 +184,18 @@ pub fn usage_rollout_uuid_candidate(name: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_evidence_keeps_raw_thread_ids_and_lexical_path_matching() {
+        let payload = serde_json::json!({"thread_id": null, "threadId": "alias"});
+        assert_eq!(hook_session_field(&payload), Some(&Value::Null));
+        assert_eq!(
+            hook_session_field(&serde_json::json!({"threadId": "alias"})),
+            None
+        );
+        assert!(hook_transcript_path_matches("rollout.codex-copy.jsonl"));
+        assert!(!hook_transcript_path_matches("rollout.CODEX-copy.jsonl"));
+    }
 
     #[test]
     fn session_index_route_record_preserves_first_present_native_fields() {

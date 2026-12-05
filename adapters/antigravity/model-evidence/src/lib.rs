@@ -52,6 +52,15 @@ pub struct ModelConfig {
     default_placeholder: Option<String>,
 }
 
+fn default_model_placeholder(config: &Value) -> Option<String> {
+    non_empty_str(config.pointer("/defaultOverrideModelConfig/modelOrAlias/model"))
+}
+
+/// Parse the default model placeholder, even when the response lists no selectable models.
+pub fn parse_default_plan_model(body: &str) -> Option<String> {
+    default_model_placeholder(&serde_json::from_str(body).ok()?)
+}
+
 /// Parse a `GetCascadeModelConfigData` response. `None` when it is not JSON or lists no model.
 pub fn parse_model_config(body: &str) -> Option<ModelConfig> {
     let val: Value = serde_json::from_str(body).ok()?;
@@ -72,9 +81,7 @@ pub fn parse_model_config(body: &str) -> Option<ModelConfig> {
     }
     Some(ModelConfig {
         models,
-        default_placeholder: non_empty_str(
-            val.pointer("/defaultOverrideModelConfig/modelOrAlias/model"),
-        ),
+        default_placeholder: default_model_placeholder(&val),
     })
 }
 
@@ -546,6 +553,45 @@ pub fn trajectory_model(
     allow_truncated_scan
         .then(|| truncated_generator_model(body))
         .flatten()
+}
+
+/// Native trajectory reads needed to observe a conversation's generator model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrajectoryQuery {
+    Tail { step_offset: u64 },
+    Full,
+}
+
+/// Observe the latest generator model, using two independent transcript tail reads.
+///
+/// A newer settings change can supersede a trajectory model. The second read gives the
+/// freshest step offset for the cheaper tail query. Ask for the full trajectory only when
+/// the tail provides no model, then fall back to the settings change.
+pub fn observe_generator_model(
+    mut read_tail: impl FnMut() -> Option<String>,
+    mut query: impl FnMut(TrajectoryQuery) -> Option<String>,
+    catalog_ids: CatalogIds<'_>,
+) -> Option<String> {
+    const STEPS_TAIL_MARGIN: u64 = 10;
+
+    let settings = read_tail().and_then(|tail| transcript_settings_model(&tail, catalog_ids));
+    let step_offset = read_tail()
+        .and_then(|tail| last_step_index(&tail))
+        .map_or(0, |index| index.saturating_sub(STEPS_TAIL_MARGIN));
+
+    let from_tail = if step_offset > 0 {
+        query(TrajectoryQuery::Tail { step_offset }).and_then(|body| {
+            trajectory_model(&body, step_offset, settings.as_ref(), true, catalog_ids)
+        })
+    } else {
+        None
+    };
+    from_tail
+        .or_else(|| {
+            query(TrajectoryQuery::Full)
+                .and_then(|body| trajectory_model(&body, 0, settings.as_ref(), false, catalog_ids))
+        })
+        .or_else(|| settings.map(|(_, model)| model))
 }
 
 #[cfg(test)]

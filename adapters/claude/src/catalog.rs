@@ -1,17 +1,8 @@
 use ferrohost_adapter_support::catalog::effort;
+use ferrohost_claude_terminal::CLAUDE_STOCK_MODELS;
 use ferrohost_contracts::{
     Adapter, AdapterDescriptor, Catalog, ColourToken, ModelOption, Provenance, VendorCatalog,
 };
-
-const CLAUDE_BUILT_IN_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const CLAUDE_HAIKU_EFFORTS: &[&str] = &["low", "medium", "high"];
-
-/// The built-in models, context windows in tokens, and available efforts in display order.
-const CLAUDE_BUILT_IN_MODELS: [(&str, u64, &[&str]); 3] = [
-    ("claude-opus-5-5", 1_000_000, CLAUDE_BUILT_IN_EFFORTS),
-    ("claude-sonnet-5-5", 1_000_000, CLAUDE_BUILT_IN_EFFORTS),
-    ("claude-haiku-4-5", 200_000, CLAUDE_HAIKU_EFFORTS),
-];
 
 /// Claude Code's built-in model catalog. Claude Code chooses the model and effort when omitted.
 /// The application supplies permission choices separately.
@@ -34,16 +25,16 @@ impl Catalog for ClaudeCatalogAdapter {
 
     fn built_in(&self) -> VendorCatalog {
         VendorCatalog {
-            models: CLAUDE_BUILT_IN_MODELS
+            models: CLAUDE_STOCK_MODELS
                 .into_iter()
-                .map(|(id, window, levels)| ModelOption {
-                    id: id.to_owned(),
+                .map(|model| ModelOption {
+                    id: model.id.to_owned(),
                     label: None,
                     is_default: false,
-                    efforts: levels.iter().copied().map(effort).collect(),
+                    efforts: model.efforts.iter().copied().map(effort).collect(),
                     default_effort: None,
                     effort_required: false,
-                    context_window: Some(window),
+                    context_window: Some(model.context_window),
                     selectable_windows: Vec::new(),
                 })
                 .collect(),

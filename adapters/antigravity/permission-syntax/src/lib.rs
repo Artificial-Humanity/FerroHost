@@ -1,7 +1,15 @@
-//! Rendering for Antigravity permission arguments and settings selected by the caller.
+//! Read native Antigravity permission settings and render caller-selected permissions.
+
+use std::path::{Path, PathBuf};
 
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
 use serde_json::{Map, Value, json};
+
+mod commands;
+
+pub use commands::{
+    CommandMatches, CommandRule, CommandSelector, ExactCommandEnumeration, MatchBudgetExceeded,
+};
 
 /// Native transports and automatic reviewer choices supported by the permission compiler.
 pub const PERMISSION_SUPPORT: NativePermissionSupport =
@@ -15,6 +23,18 @@ pub const AUTO_ARGS: &[&str] = &["--mode", "auto"];
 pub const PLAN_ARGS: &[&str] = &["--mode", "plan"];
 /// Argument that bypasses native permission prompts.
 pub const BYPASS_ARGS: &[&str] = &["--dangerously-skip-permissions"];
+
+/// User settings under the supplied home directory.
+pub fn settings_path(home: &Path) -> PathBuf {
+    home.join(".gemini")
+        .join("antigravity-cli")
+        .join("settings.json")
+}
+
+/// Read the configured tool permission as written.
+pub fn tool_permission(settings: &Value) -> Option<&str> {
+    settings.get("toolPermission")?.as_str()
+}
 
 /// Render a permission entry for an exact command already validated by the caller.
 pub fn command_entry(command: &str) -> String {

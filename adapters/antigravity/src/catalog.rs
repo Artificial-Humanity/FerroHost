@@ -1,7 +1,8 @@
 use ferrohost_antigravity_model_evidence::{DEFAULT_EFFORT, EFFORTS, MEDIUM_ONLY_MODEL};
 use ferrohost_contracts::{
-    Adapter, AdapterDescriptor, Catalog, ColourToken, EffortOption, ModelOption, Provenance,
-    VendorCatalog,
+    Adapter, AdapterDescriptor, Catalog, CatalogPermissionMetadata, ColourToken, EffortOption,
+    ModelOption, PermissionAxis, Posture, Provenance, SandboxChoice, TailoredPermissionPreset,
+    TailoredPresetNote, VendorCatalog,
 };
 
 const BUILT_IN_MODELS: [&str; 5] = [
@@ -15,6 +16,51 @@ const BUILT_IN_MODELS: [&str; 5] = [
 /// The Antigravity model catalog compiled into the adapter. The application supplies permissions.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AntigravityCatalogAdapter;
+
+impl AntigravityCatalogAdapter {
+    /// Native launch facts and candidate presets for the permission catalog compiler.
+    pub const PERMISSION_METADATA: CatalogPermissionMetadata = CatalogPermissionMetadata {
+        remote_app_server: false,
+        tailored_presets: &Self::TAILORED_PERMISSION_PRESETS,
+    };
+
+    /// The presets Antigravity adds to the owner's presets (owner decision 2026-11-30): its plan
+    /// and accept-edits modes. A mode is where a session starts, not a permission boundary: the user
+    /// or the agent can change it in the chat, so neither text claims that anything is blocked.
+    /// With no rule set the plan emits only `--mode <mode>` (exact) and no sandbox flag; it sets no
+    /// `allowNonWorkspaceAccess`, so the text says nothing about access outside the project.
+    /// Antigravity never gates MCP tool calls, and an axes-only plan records no default ask to
+    /// leave ungated, so both carry the shared MCP note; Accept edits also says that the vendor's
+    /// settings decide the rest.
+    const TAILORED_PERMISSION_PRESETS: [TailoredPermissionPreset; 2] = [
+        TailoredPermissionPreset {
+            id: "antigravity-plan-first",
+            label: "Plan first",
+            description: "Starts in plan mode, so the agent plans before it acts. This is a starting \
+                          mode: you or the agent can leave it in the chat, and FerroLoop cannot stop \
+                          writes.",
+            notes: &[TailoredPresetNote::UngatedMcp],
+            posture: Posture::Plan,
+            sandbox: SandboxChoice::VendorDefault,
+            auto_approval: None,
+            describes: &[(PermissionAxis::Posture, &["--mode", "plan"])],
+        },
+        TailoredPermissionPreset {
+            id: "antigravity-accept-edits",
+            label: "Accept edits",
+            description: "Starts in accept-edits mode, so file edits run without asking. This is a \
+                          starting mode: you or the agent can change it in the chat.",
+            notes: &[
+                TailoredPresetNote::UngatedMcp,
+                TailoredPresetNote::VendorSettings,
+            ],
+            posture: Posture::AcceptEdits,
+            sandbox: SandboxChoice::VendorDefault,
+            auto_approval: None,
+            describes: &[(PermissionAxis::Posture, &["--mode", "accept-edits"])],
+        },
+    ];
+}
 
 impl Adapter for AntigravityCatalogAdapter {
     fn vendor_id(&self) -> &'static str {

@@ -1,10 +1,107 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ferrohost_codex_terminal::extend_launch_options;
 use ferrohost_contracts::argv::{is_plain_model_id, positional_prompt_argument};
-use ferrohost_contracts::{VendorAdapterError, VendorLaunchPlan, VendorLaunchRequest};
+use ferrohost_contracts::{
+    Adapter, ConfigEffectiveScope, HostedPermissionFallback, Launch, LaunchPrerequisiteRefusal,
+    LaunchSignInIssue, Session, TeardownOutcome, TeardownTarget, VendorAdapterError,
+    VendorConfigSpec, VendorDaemonLaunchEvidence, VendorHostAdapter, VendorLaunchPlan,
+    VendorLaunchRequest, resolve_hosted_permission_args,
+};
 
+use crate::app_server::{
+    CODEX_RPC_TIMEOUT, archive_codex_target, preflight_hosted_codex_daemon, probe_codex_launch_auth,
+};
 use crate::{CODEX_BINARY, CODEX_BINARY_ENV_VAR};
+
+/// Hosted Codex launch, managed daemon checks, and session archival.
+#[derive(Debug)]
+pub struct HostedCodexAdapter {
+    permission_fallback: HostedPermissionFallback,
+    rpc_timeout: Duration,
+}
+
+impl HostedCodexAdapter {
+    /// Compose with the caller's Codex-specific compiler for legacy posture-only requests.
+    pub const fn new(permission_fallback: HostedPermissionFallback) -> Self {
+        Self::with_rpc_timeout(permission_fallback, CODEX_RPC_TIMEOUT)
+    }
+
+    /// Compose with a specific session archive RPC timeout.
+    pub const fn with_rpc_timeout(
+        permission_fallback: HostedPermissionFallback,
+        rpc_timeout: Duration,
+    ) -> Self {
+        Self {
+            permission_fallback,
+            rpc_timeout,
+        }
+    }
+}
+
+impl Adapter for HostedCodexAdapter {
+    fn vendor_id(&self) -> &'static str {
+        CODEX_BINARY
+    }
+}
+
+impl Launch for HostedCodexAdapter {
+    fn default_binary(&self) -> &str {
+        CODEX_BINARY
+    }
+
+    fn preflight_launch(
+        &self,
+        config_home: Option<&Path>,
+    ) -> Result<(), LaunchPrerequisiteRefusal> {
+        self.preflight_launch_with_daemon(config_home).map(drop)
+    }
+
+    fn preflight_launch_with_daemon(
+        &self,
+        config_home: Option<&Path>,
+    ) -> Result<Option<VendorDaemonLaunchEvidence>, LaunchPrerequisiteRefusal> {
+        preflight_hosted_codex_daemon(config_home).map(Some)
+    }
+
+    fn probe_launch_auth(&self, config_home: &Path, cwd: &Path) -> Option<LaunchSignInIssue> {
+        probe_codex_launch_auth(config_home, cwd)
+    }
+
+    fn prepare_launch(
+        &self,
+        request: &VendorLaunchRequest,
+    ) -> Result<VendorLaunchPlan, VendorAdapterError> {
+        let permission_args = resolve_hosted_permission_args(
+            request.permission_args.as_deref(),
+            request.posture,
+            request.auto_approval,
+            self.permission_fallback,
+        )?;
+        prepare_hosted_launch(request, permission_args)
+    }
+}
+
+impl VendorHostAdapter for HostedCodexAdapter {
+    fn binary_env_var(&self) -> Option<&str> {
+        Some(CODEX_BINARY_ENV_VAR)
+    }
+
+    fn validate_config(
+        &self,
+        model: Option<&str>,
+        thinking_effort: Option<&str>,
+    ) -> Result<VendorConfigSpec, VendorAdapterError> {
+        validate_hosted_config_spec(model, thinking_effort)
+    }
+}
+
+impl Session for HostedCodexAdapter {
+    fn archive(&self, target: &TeardownTarget) -> Result<TeardownOutcome, VendorAdapterError> {
+        archive_codex_target(target, self.rpc_timeout)
+    }
+}
 
 /// Prepare a hosted Codex launch with the caller's compiled permission arguments.
 /// The supplied vector is used verbatim, including when empty.
@@ -114,6 +211,21 @@ pub fn validate_hosted_config(
     Ok((model, effort))
 }
 
+/// Validate hosted Codex settings and report when each setting takes effect.
+pub fn validate_hosted_config_spec(
+    model: Option<&str>,
+    thinking_effort: Option<&str>,
+) -> Result<VendorConfigSpec, VendorAdapterError> {
+    let (normalized_model, normalized_thinking_effort) =
+        validate_hosted_config(model, thinking_effort)?;
+    Ok(VendorConfigSpec {
+        normalized_model,
+        normalized_thinking_effort,
+        model_scope: ConfigEffectiveScope::NextTurn,
+        thinking_effort_scope: ConfigEffectiveScope::NextTurn,
+    })
+}
+
 /// Render hosted Codex argv with precompiled permissions and validated launch options.
 pub fn build_hosted_argv(
     binary: &str,
@@ -130,4 +242,35 @@ pub fn build_hosted_argv(
         argv.push(positional_prompt_argument(prompt));
     }
     argv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosted_argv_adds_the_shared_app_server_only_when_requested() {
+        for (remote_control, remote_args) in
+            [(false, &[][..]), (true, &["--remote", "unix://"][..])]
+        {
+            let argv = build_hosted_argv(
+                "codex",
+                &["-a".into(), "on-request".into()],
+                remote_control,
+                Some("test-model"),
+                Some("medium"),
+                "--hello",
+            );
+            let mut expected = vec!["codex", "-a", "on-request"];
+            expected.extend_from_slice(remote_args);
+            expected.extend([
+                "--model",
+                "test-model",
+                "-c",
+                "model_reasoning_effort=\"medium\"",
+                "Prompt: --hello",
+            ]);
+            assert_eq!(argv, expected);
+        }
+    }
 }

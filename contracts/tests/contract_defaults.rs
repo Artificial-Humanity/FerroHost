@@ -135,4 +135,5 @@ fn session_and_screen_defaults() {
         ))
     );
     assert!(bare.startup_prompt_rules().is_empty());
+    assert_eq!((&bare as &dyn Screen).readiness_evidence("a capture"), None);
 }

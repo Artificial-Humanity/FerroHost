@@ -1,7 +1,13 @@
-//! Pure Claude Code settings document and inline `--settings` syntax.
+//! Pure Claude Code settings, permission rules, and inline `--settings` syntax.
 
 use ferrohost_contracts::{AutoApproval, NativePermissionSupport, Transport};
+use ferrohost_tool_permission_syntax::{Dialect, Effect, Rule, Translation, file_tool_rule};
 use serde_json::{Map, Value, json};
+
+pub use ferrohost_tool_permission_syntax::{
+    BASH_TOOL_RULE, WEB_FETCH_TOOL_RULE, WEB_SEARCH_TOOL_RULE, bash_prefix_rules, bash_rule,
+    mcp_rule, read_rule, web_fetch_domain_rule,
+};
 
 /// The raw default mode written in Claude's settings document.
 pub fn default_permission_mode(settings: &Value) -> Option<&str> {
@@ -12,12 +18,31 @@ pub fn default_permission_mode(settings: &Value) -> Option<&str> {
 pub const PERMISSION_SUPPORT: NativePermissionSupport =
     NativePermissionSupport::new(&[Transport::Pty, Transport::Print], &[AutoApproval::Native]);
 
+/// Claude's project-local settings path relative to the workspace root.
+pub const WORKSPACE_LOCAL_SETTINGS_PATH: &str = ".claude/settings.local.json";
+
+/// Claude Code's skill directory relative to the user's home.
+pub const HOME_SKILLS_DIR: &str = ".claude/skills";
+
 /// Workspace globs for Claude's settings files.
 pub const PROTECTED_SETTINGS_GLOBS: &[&str] =
-    &[".claude/settings.json", ".claude/settings.local.json"];
+    &[".claude/settings.json", WORKSPACE_LOCAL_SETTINGS_PATH];
 
 /// Workspace globs for Claude's tool configuration.
 pub const PROTECTED_TOOL_CONFIG_GLOBS: &[&str] = &[".claude/**", ".mcp.json"];
+
+const WRITE_TOOLS: [&str; 1] = ["Edit"];
+const RULE_DIALECT: Dialect = Dialect::new(
+    &WRITE_TOOLS,
+    PROTECTED_SETTINGS_GLOBS,
+    PROTECTED_TOOL_CONFIG_GLOBS,
+    "emulation: the vendor has no protected-path rule; Edit rules bind the file-editing tools only",
+);
+
+/// Render a native tool rule using Claude's file tools and protected paths.
+pub fn render_rule(rule: Rule<'_>, effect: Effect) -> Translation {
+    RULE_DIALECT.render(rule, effect)
+}
 
 /// The native permission mode selected by the caller.
 #[derive(Clone, Copy)]
@@ -49,7 +74,7 @@ impl PermissionMode {
 
 /// Claude matches all file-editing tools with `Edit` and ignores a separate `Write` rule.
 pub fn write_rules(path: &str) -> [String; 1] {
-    [format!("Edit({path})")]
+    WRITE_TOOLS.map(|tool| file_tool_rule(tool, path))
 }
 
 /// Renders already compiled permission lists as a Claude settings document.
@@ -161,6 +186,33 @@ fn merge_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renders_claude_compatible_rules_with_exact_spellings() {
+        assert_eq!(read_rule("./src/**/*.rs"), "Read(./src/**/*.rs)");
+        assert_eq!(
+            read_rule("//opt/shared space/**"),
+            "Read(//opt/shared space/**)"
+        );
+        assert_eq!(BASH_TOOL_RULE, "Bash");
+        assert_eq!(bash_rule("cargo test *"), "Bash(cargo test *)");
+        assert_eq!(
+            bash_prefix_rules(&["git".into(), "status".into()]),
+            ["Bash(git status)", "Bash(git status *)"]
+        );
+        assert_eq!(bash_prefix_rules(&[]), ["Bash()", "Bash( *)"]);
+        assert_eq!(WEB_FETCH_TOOL_RULE, "WebFetch");
+        assert_eq!(WEB_SEARCH_TOOL_RULE, "WebSearch");
+        assert_eq!(
+            web_fetch_domain_rule("example.com"),
+            "WebFetch(domain:example.com)"
+        );
+        assert_eq!(mcp_rule("repo-tools", None), "mcp__repo-tools");
+        assert_eq!(
+            mcp_rule("repo-tools", Some("read_file")),
+            "mcp__repo-tools__read_file"
+        );
+    }
 
     #[test]
     fn empty_permissions_have_no_native_document() {

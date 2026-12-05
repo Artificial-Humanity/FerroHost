@@ -1,10 +1,14 @@
-use ferrohost_contracts::is_horizontal_rule_line;
+use ferrohost_contracts::{
+    ComposerGeometry, ReadinessEvidence, ScreenActivityEvidence, ScreenBlockerEvidence,
+    is_horizontal_rule_line, strip_dialog_box_prefix,
+};
 
 use crate::ClaudeTerminalAdapter;
 
 const PASTE_MARKER: &str = "[Pasted text";
 const COMPACT_PASTE_MARKER: &str = "[Pastedtext#";
 const LINE_SUFFIXES: [&str; 2] = ["lines]", "line]"];
+const EMPTY_COMPOSER_PROMPT_ROW: &str = "❯ ";
 
 /// Line-count evidence from a Claude paste marker that may still be drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +17,45 @@ pub enum PartialPasteMarker {
     LineCount(usize),
 }
 
+pub(crate) fn readiness_evidence(normalized_screen: &str) -> ReadinessEvidence {
+    let lines: Vec<_> = normalized_screen.lines().collect();
+    ReadinessEvidence {
+        blocker: ClaudeTerminalAdapter::is_workspace_trust_dialog(
+            lines.iter().copied().map(strip_dialog_box_prefix),
+        )
+        .then_some(ScreenBlockerEvidence::DialogCandidate),
+        activity: ClaudeTerminalAdapter::is_main_turn_busy(&lines)
+            .then_some(ScreenActivityEvidence::Busy),
+    }
+}
+
 impl ClaudeTerminalAdapter {
+    /// Native geometry used to locate the terminal composer.
+    pub const COMPOSER_GEOMETRY: ComposerGeometry = ComposerGeometry::RuleDelimited;
+
+    /// Whether the composer expects bracketed paste for inserted text.
+    pub const COMPOSER_PASTE_BRACKETED: bool = true;
+
+    /// Rows that represent an empty composer between the surrounding rules.
+    pub const EMPTY_COMPOSER_ROWS: &[&str] = &[EMPTY_COMPOSER_PROMPT_ROW];
+
+    /// Recognize the native workspace-trust prompt in normalized screen rows, top to bottom.
+    /// The caller strips leading whitespace and dialog-box prefixes before passing the rows.
+    pub fn is_workspace_trust_dialog<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
+        let mut tail = rows
+            .rev()
+            .map(|row| row.trim_end().trim_end_matches(['│', '┃']).trim_end())
+            .filter(|row| !row.is_empty())
+            .take(12);
+        tail.next() == Some("Enter to confirm · Esc to cancel")
+            && tail
+                .by_ref()
+                .take(2)
+                .map(|row| row.trim_start_matches('❯').trim_start())
+                .eq(["Yes, I trust this folder", "No, exit"])
+            && tail.any(|row| row.starts_with("Quick safety check:"))
+    }
+
     /// Look for the native interruption hint in the footer below the last rule.
     pub fn is_main_turn_busy(lines: &[&str]) -> bool {
         framed_footer(lines).is_some_and(main_turn_busy)
@@ -23,7 +65,7 @@ impl ClaudeTerminalAdapter {
     pub fn prompt_suffix_starts_at_column(prompt: &str, col: u16) -> bool {
         let trimmed = prompt.trim_start_matches(' ');
         let Some(suffix) = trimmed
-            .strip_prefix("❯ ")
+            .strip_prefix(EMPTY_COMPOSER_PROMPT_ROW)
             .or_else(|| trimmed.strip_prefix("❯\u{a0}"))
         else {
             return false;
@@ -139,6 +181,52 @@ fn has_background_panel(footer: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_trust_dialog_requires_the_native_heading_choices_and_footer() {
+        let rows = [
+            "Quick safety check: example workspace",
+            "❯❯\u{a0}No, exit ┃│\t",
+            "Yes, I trust this folder │",
+            "Enter to confirm · Esc to cancel\u{2003}┃",
+        ];
+        let recognizes =
+            |rows: &[&str]| ClaudeTerminalAdapter::is_workspace_trust_dialog(rows.iter().copied());
+        assert!(recognizes(&rows));
+        assert!(!recognizes(&rows[1..]));
+        for (index, replacement) in [
+            (0, "quick safety check: example workspace"),
+            (1, "❯ ❯ No, exit"),
+            (1, "› No, exit"),
+            (2, "yes, I trust this folder"),
+            (3, "Enter to confirm · Esc to cancel ┃ │"),
+        ] {
+            let mut changed = rows;
+            changed[index] = replacement;
+            assert!(!recognizes(&changed), "{changed:?}");
+        }
+        assert!(!recognizes(&[rows[0], rows[2], rows[1], rows[3]]));
+        assert!(!recognizes(&[rows[0], rows[1], rows[2], rows[3], "Status"]));
+    }
+
+    #[test]
+    fn workspace_trust_dialog_checks_the_bottom_twelve_nonempty_rows() {
+        let heading = "Quick safety check:";
+        let details = ["Details", "\u{2003}", "│┃", ""].repeat(8);
+        let tail = [
+            "No, exit",
+            "❯ Yes, I trust this folder",
+            "Enter to confirm · Esc to cancel",
+            "│",
+        ];
+        let at_limit = [heading].into_iter().chain(details.iter().copied());
+        assert!(ClaudeTerminalAdapter::is_workspace_trust_dialog(
+            at_limit.clone().chain(tail)
+        ));
+        assert!(!ClaudeTerminalAdapter::is_workspace_trust_dialog(
+            at_limit.chain(["Details"]).chain(tail)
+        ));
+    }
 
     #[test]
     fn paste_marker_opener_is_literal_and_has_distinct_prefix_and_contains_checks() {

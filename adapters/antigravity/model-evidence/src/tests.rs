@@ -1,5 +1,24 @@
 use super::*;
 
+#[test]
+fn default_plan_model_does_not_require_a_catalog() {
+    let body =
+        r#"{"defaultOverrideModelConfig":{"modelOrAlias":{"model":"  MODEL_PLACEHOLDER_M418  "}}}"#;
+    assert_eq!(
+        parse_default_plan_model(body).as_deref(),
+        Some("MODEL_PLACEHOLDER_M418")
+    );
+    assert!(parse_model_config(body).is_none());
+    for body in [
+        "",
+        "{}",
+        r#"{"defaultOverrideModelConfig":{"modelOrAlias":{"model":"  "}}}"#,
+        r#"{"defaultOverrideModelConfig":{"modelOrAlias":{"model":418}}}"#,
+    ] {
+        assert_eq!(parse_default_plan_model(body), None);
+    }
+}
+
 fn catalog() -> Vec<String> {
     strings(&[
         "gemini-4-argon",
@@ -59,6 +78,53 @@ const AGY_STEPS_FIXTURE: &str = r#"{"steps":[
     {"metadata":{"generatorModel":"MODEL_PLACEHOLDER_M417"}},
     {"type":"USER_INPUT"}
 ]}"#;
+
+#[test]
+fn generator_observation_uses_fresh_tail_and_preserves_raw_fallbacks() {
+    use std::cell::Cell;
+
+    let settings = serde_json::json!({
+        "step_index": 7,
+        "type": "USER_INPUT",
+        "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Gemini 3.8 Flash (High) to Gemini 4 Argon (Low).\n</USER_SETTINGS_CHANGE>"
+    });
+    let fresh_index = r#"{"step_index":100,"type":"PLANNER_RESPONSE"}"#;
+    let truncated = r#"{"steps":[{"metadata":{"generatorModel":"MODEL_PLACEHOLDER_M417"}},"#;
+    let tail_query = TrajectoryQuery::Tail { step_offset: 90 };
+    for (tail, expected, expected_queries) in [
+        (truncated, "MODEL_PLACEHOLDER_M417", &[tail_query][..]),
+        (
+            "not JSON",
+            "gemini-4-argon-low",
+            &[tail_query, TrajectoryQuery::Full][..],
+        ),
+    ] {
+        let reads = Cell::new(0);
+        let mut queries = Vec::new();
+        let model = observe_generator_model(
+            || {
+                let index = reads.get();
+                reads.set(index + 1);
+                match index {
+                    0 => Some(settings.to_string()),
+                    1 => Some(fresh_index.to_string()),
+                    _ => panic!("unexpected transcript read {index}"),
+                }
+            },
+            |query| {
+                assert_eq!(reads.get(), 2, "both transcript reads precede each query");
+                queries.push(query);
+                Some(match query {
+                    TrajectoryQuery::Tail { .. } => tail.to_string(),
+                    TrajectoryQuery::Full => truncated.to_string(),
+                })
+            },
+            &catalog,
+        );
+        assert_eq!(model.as_deref(), Some(expected));
+        assert_eq!(queries, expected_queries);
+    }
+}
 
 #[test]
 fn agy_config_and_trajectory_fixtures_resolve_the_live_model() {

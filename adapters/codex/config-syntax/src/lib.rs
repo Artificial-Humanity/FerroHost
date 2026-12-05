@@ -1,14 +1,34 @@
-//! Codex configuration paths, project trust, and approval policy interpretation.
+//! Codex configuration paths, model defaults, approval policy, and project trust.
 //! Callers choose the inputs, resolve the project and read the configuration.
+
+mod overrides;
+
+pub use overrides::{
+    ConfigOverrideError, config_override_args, config_override_keys, parse_config_overrides,
+};
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub const HOME_ENV: &str = "CODEX_HOME";
+const CONFIG_HOME_DIR: &str = ".codex";
+
+/// Codex's configuration file name within its configuration directory.
+pub const CONFIG_FILE_NAME: &str = "config.toml";
+
+/// Codex's default skill directory relative to the user's home.
+pub const HOME_SKILLS_DIR: &str = ".codex/skills";
 
 /// Codex's configuration directory under a caller-selected home.
 pub fn default_config_home(home: &Path) -> PathBuf {
-    home.join(".codex")
+    home.join(CONFIG_HOME_DIR)
+}
+
+/// Find the nearest lexical Codex configuration directory containing a rollout.
+pub fn enclosing_config_home(rollout: &Path) -> Option<&Path> {
+    rollout
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == CONFIG_HOME_DIR))
 }
 
 /// Resolve the configuration directory for a launch. Relative directory inputs are
@@ -33,12 +53,51 @@ pub fn launch_config_home(
 }
 
 pub fn config_path(config_home: &Path) -> PathBuf {
-    config_home.join("config.toml")
+    config_home.join(CONFIG_FILE_NAME)
 }
 
 /// Returns the default Codex configuration path under a caller-selected home.
 pub fn default_home_config_path(home: &Path) -> PathBuf {
     home.join(".codex/config.toml")
+}
+
+/// The configured default model, with surrounding whitespace removed.
+pub fn configured_model(config: &toml::Table) -> Option<&str> {
+    nonempty_setting(config, "model")
+}
+
+/// The configured default reasoning effort, with surrounding whitespace removed.
+pub fn configured_reasoning_effort(config: &toml::Table) -> Option<&str> {
+    nonempty_setting(config, "model_reasoning_effort")
+}
+
+/// Read the first positive window using the historical discovery line syntax.
+/// This accepts digit separators and loose text even when the file is invalid TOML.
+pub fn parse_configured_context_window(text: &str) -> Option<u64> {
+    for line in text.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = trimmed.strip_prefix("model_context_window") {
+            let Some(after_eq) = rest.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            let cleaned: String = after_eq
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(val) = cleaned.parse::<u64>()
+                && val > 0
+            {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+fn nonempty_setting<'a>(config: &'a toml::Table, key: &str) -> Option<&'a str> {
+    let value = config.get(key)?.as_str()?.trim();
+    (!value.is_empty()).then_some(value)
 }
 
 /// Codex's native approval behavior for an observed approval and sandbox pair.
@@ -113,8 +172,28 @@ pub fn project_trust_entry(key: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{project_trust_entry, trusted_project_key};
+    use super::{parse_configured_context_window, project_trust_entry, trusted_project_key};
     use std::path::Path;
+
+    #[test]
+    fn context_window_lines_keep_the_legacy_digit_scan() {
+        let raw = "model_context_window_extra = 11\n\
+                   # model_context_window = 22\n\
+                   model_context_window = 0\n\
+                   model_context_window = 18446744073709551616\n\
+                   model_context_window = １２\n\
+                   model_context_window\t= legacy(3_21) # 4\n\
+                   model_context_window = 999\n";
+        assert_eq!(parse_configured_context_window(raw), Some(321));
+        assert_eq!(
+            parse_configured_context_window("model_context_window = -12.5"),
+            Some(125)
+        );
+        assert_eq!(
+            parse_configured_context_window("model_context_window = # 12\nmodel_context_window 5"),
+            None
+        );
+    }
 
     #[test]
     fn suggested_entry_round_trips_a_path_with_toml_quotes() {
