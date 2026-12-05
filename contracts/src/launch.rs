@@ -362,6 +362,19 @@ pub trait VendorHostAdapter: Launch + Session {
         })
     }
 
+    /// Archive only on the same peer that allocated this thread.
+    fn archive_provisioned_thread(
+        &self,
+        _endpoint: &VendorDaemonLaunchEvidence,
+        _thread: &str,
+    ) -> Result<crate::TeardownOutcome, VendorAdapterError> {
+        Err(VendorAdapterError::Unsupported {
+            vendor: self.vendor_id().into(),
+            operation: "archive_provisioned_thread".into(),
+            reason: "bound archive unavailable".into(),
+        })
+    }
+
     /// Render a launch bound to the freshly allocated native thread. A discovered session ID alone never opts a launch into this operation.
     fn prepare_bound_launch(
         &self,

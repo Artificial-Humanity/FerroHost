@@ -117,6 +117,14 @@ impl VendorHostAdapter for HostedCodexAdapter {
         )
     }
 
+    fn archive_provisioned_thread(
+        &self,
+        endpoint: &VendorDaemonLaunchEvidence,
+        thread: &str,
+    ) -> Result<TeardownOutcome, VendorAdapterError> {
+        crate::app_server::archive_provisioned_thread(endpoint, thread, self.rpc_timeout)
+    }
+
     fn confirms_startup(&self, claim: &ferrohost_contracts::HostedStartupClaim<'_>) -> bool {
         crate::startup::confirms_startup(claim)
     }

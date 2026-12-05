@@ -991,12 +991,45 @@ pub fn archive_codex_thread(
         });
     }
     let deadline = Instant::now() + timeout;
-    let mut conn = Conn::connect_and_initialize(sock, deadline).map_err(|(_, reason)| {
+    let conn = Conn::connect_and_initialize(sock, deadline).map_err(|(_, reason)| {
         VendorAdapterError::Transport {
             vendor: "codex".into(),
             reason,
         }
     })?;
+    archive_on_connection(conn, thread_id)
+}
+
+pub(super) fn archive_provisioned_thread(
+    endpoint: &VendorDaemonLaunchEvidence,
+    thread: &str,
+    timeout: Duration,
+) -> Result<TeardownOutcome, VendorAdapterError> {
+    #[cfg(unix)]
+    {
+        let conn = pinned_startup_connection(endpoint, timeout).map_err(|reason| {
+            VendorAdapterError::Transport {
+                vendor: "codex".into(),
+                reason,
+            }
+        })?;
+        archive_on_connection(conn, thread)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (endpoint, thread, timeout);
+        Err(VendorAdapterError::Transport {
+            vendor: "codex".into(),
+            reason: NON_UNIX_CONTROL_SOCKET_REASON.into(),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn archive_on_connection(
+    mut conn: Conn,
+    thread_id: &str,
+) -> Result<TeardownOutcome, VendorAdapterError> {
     conn.send_json(&json!({
         "id": 2,
         "method": "thread/archive",
