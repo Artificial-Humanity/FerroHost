@@ -5,8 +5,14 @@ use std::{fs, path::Path};
 use serde_json::Value;
 
 mod hydration;
+mod system_message;
+mod usage_replay;
 
 pub use hydration::{has_truncation_marker, hydrate_truncated_turns};
+pub use system_message::{
+    MessageEnvelope, SystemMessageBlock, message_envelope, system_message_block,
+};
+pub use usage_replay::UsageReplayCursor;
 
 /// Map an exact native transcript `type` tag to its display role.
 pub fn display_role_for_type(record_type: &str) -> Option<&'static str> {

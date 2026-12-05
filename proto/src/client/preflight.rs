@@ -61,7 +61,7 @@ mod tests {
         let non_utf8 = root.path().join(OsStr::from_bytes(b"invalid-\xff"));
         let first = root.path().join("first");
         let later = root.path().join("later");
-        for path in [&blocked, &directory, &dangling, &non_utf8, &first, &later] {
+        for path in [&blocked, &directory, &dangling, &first] {
             std::fs::create_dir(path).unwrap();
         }
         std::fs::create_dir(directory.join("runner")).unwrap();
@@ -72,11 +72,16 @@ mod tests {
             std::fs::Permissions::from_mode(0o644),
         )
         .unwrap();
-        for path in [&non_utf8, &later] {
-            let binary = path.join("runner");
+        let create_executable = |directory: &Path| {
+            std::fs::create_dir(directory).unwrap();
+            let binary = directory.join("runner");
             std::fs::write(&binary, b"").unwrap();
             std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        };
+        // Apple filesystems can reject this name. Still pass its raw bytes in PATH below.
+        #[cfg(not(target_vendor = "apple"))]
+        create_executable(&non_utf8);
+        create_executable(&later);
         symlink(later.join("runner"), first.join("runner")).unwrap();
 
         let rejected = [

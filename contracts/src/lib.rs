@@ -64,8 +64,8 @@ pub use permissions::{
 pub use route::RouteEnvelope;
 pub use screen::{
     ComposerGeometry, ReadinessEvidence, Screen, ScreenActivityEvidence, ScreenBlockerEvidence,
-    StartupPromptRule, ansi_stream_styles_ghost_text, is_horizontal_rule_line,
-    normalize_terminal_screen, strip_dialog_box_prefix,
+    StartupPromptRule, ansi_stream_styles_ghost_text, cursor_at_ruled_prompt_start,
+    is_horizontal_rule_line, normalize_terminal_screen, strip_dialog_box_prefix,
 };
 pub use session::{
     AdapterReadiness, PostCompactionContext, Session, TeardownOutcome, TeardownTarget,
