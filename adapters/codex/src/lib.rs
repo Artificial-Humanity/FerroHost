@@ -5,6 +5,7 @@ mod catalog;
 mod doctor;
 mod hosted_launch;
 mod mcp;
+mod startup;
 
 pub use app_server::{
     CODEX_CONTROL_SOCKET_REL, CODEX_RPC_TIMEOUT, archive_codex_target, archive_codex_thread,
