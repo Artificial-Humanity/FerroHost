@@ -400,6 +400,10 @@ impl AsyncHostClient {
         Ok(self.probe_extension_features().await? & crate::SESSION_OWNER_FEATURE != 0)
     }
 
+    pub async fn supports_writable_session_owner(&mut self) -> Result<bool, HostError> {
+        Ok(self.probe_extension_features().await? & crate::WRITABLE_SESSION_OWNER_FEATURE != 0)
+    }
+
     /// False for missing/mismatched ownership or an older host without this capability.
     /// The caller must use the same stream for the subsequent controller claim and mutation.
     pub async fn check_session_owner(
@@ -994,6 +998,11 @@ impl BlockingHostClient {
 
     pub fn supports_session_owner(&mut self) -> Result<bool, HostError> {
         self.runtime.block_on(self.inner.supports_session_owner())
+    }
+
+    pub fn supports_writable_session_owner(&mut self) -> Result<bool, HostError> {
+        self.runtime
+            .block_on(self.inner.supports_writable_session_owner())
     }
 
     pub fn check_session_owner(
