@@ -1005,6 +1005,16 @@ impl BlockingHostClient {
             .block_on(self.inner.check_session_owner(stream, hosted_id))
     }
 
+    /// Read-only ownership and writable-input check for this exact stream epoch.
+    pub fn check_writable_session_owner(
+        &mut self,
+        stream: crate::StreamId,
+        hosted_id: &str,
+    ) -> Result<bool, HostError> {
+        self.runtime
+            .block_on(self.inner.check_writable_session_owner(stream, hosted_id))
+    }
+
     pub fn hosted_exit_evidence(
         &mut self,
         stream: crate::StreamId,
