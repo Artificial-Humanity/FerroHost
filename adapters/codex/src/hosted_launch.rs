@@ -103,8 +103,18 @@ impl VendorHostAdapter for HostedCodexAdapter {
         endpoint: &VendorDaemonLaunchEvidence,
         cwd: &Path,
         persona: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
     ) -> Result<String, VendorAdapterError> {
-        crate::app_server::provision_hosted_thread(endpoint, cwd, persona, self.rpc_timeout)
+        let (model, effort) = validate_hosted_config(model, effort)?;
+        crate::app_server::provision_hosted_thread(
+            endpoint,
+            cwd,
+            persona,
+            model.as_deref(),
+            effort.as_deref(),
+            self.rpc_timeout,
+        )
     }
 
     fn confirms_startup(&self, claim: &ferrohost_contracts::HostedStartupClaim<'_>) -> bool {

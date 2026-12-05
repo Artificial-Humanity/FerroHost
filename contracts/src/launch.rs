@@ -352,6 +352,8 @@ pub trait VendorHostAdapter: Launch + Session {
         _endpoint: &VendorDaemonLaunchEvidence,
         _cwd: &Path,
         _persona: &str,
+        _model: Option<&str>,
+        _effort: Option<&str>,
     ) -> Result<String, VendorAdapterError> {
         Err(VendorAdapterError::Unsupported {
             vendor: self.vendor_id().into(),

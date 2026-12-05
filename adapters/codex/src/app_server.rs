@@ -161,6 +161,8 @@ pub(super) fn provision_hosted_thread(
     endpoint: &VendorDaemonLaunchEvidence,
     cwd: &Path,
     persona: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
     timeout: Duration,
 ) -> Result<String, VendorAdapterError> {
     let fail = |reason: &str| VendorAdapterError::Protocol {
@@ -171,15 +173,23 @@ pub(super) fn provision_hosted_thread(
     {
         let mut conn =
             pinned_startup_connection(endpoint, timeout).map_err(|reason| fail(&reason))?;
-        let start = conn
-            .rpc_reply(
-                2,
-                "thread/start",
-                json!({"cwd":cwd,"historyMode":"paginated"}),
-            )
-            .map_err(|_| {
-                fail("managed Codex daemon could not allocate a thread with paginated history")
-            })?;
+        let mut params = json!({"cwd":cwd,"historyMode":"paginated"});
+        if let Some(model) = model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = effort {
+            params["config"] = json!({"model_reasoning_effort":effort});
+        }
+        let start = conn.rpc_reply(2, "thread/start", params).map_err(|_| {
+            fail("managed Codex daemon could not allocate a thread with paginated history")
+        })?;
+        if let Some(model) = model
+            && start["model"].as_str() != Some(model)
+        {
+            return Err(fail(
+                "managed Codex daemon did not select the requested model",
+            ));
+        }
         let thread = &start["thread"];
         let id = thread["id"]
             .as_str()
@@ -192,7 +202,7 @@ pub(super) fn provision_hosted_thread(
     }
     #[cfg(not(unix))]
     {
-        let _ = (endpoint, cwd, persona, timeout);
+        let _ = (endpoint, cwd, persona, model, effort, timeout);
         Err(fail("managed Codex startup requires a Unix socket"))
     }
 }
@@ -1993,6 +2003,8 @@ mod tests {
                 &endpoint,
                 Path::new("/fixture"),
                 "fixture",
+                None,
+                None,
                 CODEX_RPC_TIMEOUT
             )
             .unwrap(),
