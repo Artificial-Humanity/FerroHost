@@ -23,6 +23,8 @@ base64.workspace = true
 ferrohost-codex-app-server-protocol = { path = "app-server-protocol" }
 libc.workspace = true
 ring.workspace = true
+sha2.workspace = true
+shlex = "2"
 semver.workspace = true
 socket2 = "0.6"
 

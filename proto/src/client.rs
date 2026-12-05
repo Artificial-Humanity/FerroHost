@@ -400,6 +400,10 @@ impl AsyncHostClient {
         Ok(self.probe_extension_features().await? & crate::SESSION_OWNER_FEATURE != 0)
     }
 
+    pub async fn supports_writable_session_owner(&mut self) -> Result<bool, HostError> {
+        Ok(self.probe_extension_features().await? & crate::WRITABLE_SESSION_OWNER_FEATURE != 0)
+    }
+
     /// False for missing/mismatched ownership or an older host without this capability.
     /// The caller must use the same stream for the subsequent controller claim and mutation.
     pub async fn check_session_owner(
@@ -996,6 +1000,11 @@ impl BlockingHostClient {
         self.runtime.block_on(self.inner.supports_session_owner())
     }
 
+    pub fn supports_writable_session_owner(&mut self) -> Result<bool, HostError> {
+        self.runtime
+            .block_on(self.inner.supports_writable_session_owner())
+    }
+
     pub fn check_session_owner(
         &mut self,
         stream: crate::StreamId,
@@ -1003,6 +1012,16 @@ impl BlockingHostClient {
     ) -> Result<bool, HostError> {
         self.runtime
             .block_on(self.inner.check_session_owner(stream, hosted_id))
+    }
+
+    /// Read-only ownership and writable-input check for this exact stream epoch.
+    pub fn check_writable_session_owner(
+        &mut self,
+        stream: crate::StreamId,
+        hosted_id: &str,
+    ) -> Result<bool, HostError> {
+        self.runtime
+            .block_on(self.inner.check_writable_session_owner(stream, hosted_id))
     }
 
     pub fn hosted_exit_evidence(
