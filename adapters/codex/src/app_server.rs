@@ -1007,13 +1007,28 @@ pub(super) fn archive_provisioned_thread(
 ) -> Result<TeardownOutcome, VendorAdapterError> {
     #[cfg(unix)]
     {
-        let conn = pinned_startup_connection(endpoint, timeout).map_err(|reason| {
+        let mut conn = pinned_startup_connection(endpoint, timeout).map_err(|reason| {
             VendorAdapterError::Transport {
                 vendor: "codex".into(),
                 reason,
             }
         })?;
-        archive_on_connection(conn, thread)
+        let response = conn.rpc_reply(2, "thread/archive", json!({ "threadId": thread }));
+        let _ = conn.send(OP_CLOSE, &1000u16.to_be_bytes());
+        match response {
+            Ok(result) if result.is_object() => Ok(TeardownOutcome::Completed),
+            Err(RpcReplyError::Rejected(error)) if archive_already_applied(&error, thread) => {
+                Ok(TeardownOutcome::AlreadyAbsent)
+            }
+            other => Err(VendorAdapterError::Protocol {
+                vendor: "codex".into(),
+                reason: match other {
+                    Err(RpcReplyError::Rejected(error)) => describe_rpc_error(&error),
+                    Err(RpcReplyError::Protocol(reason)) => reason,
+                    Ok(_) => "invalid thread/archive response".into(),
+                },
+            }),
+        }
     }
     #[cfg(not(unix))]
     {
@@ -1023,6 +1038,25 @@ pub(super) fn archive_provisioned_thread(
             reason: NON_UNIX_CONTROL_SOCKET_REASON.into(),
         })
     }
+}
+
+/// Only a rejection about the requested thread proves that a retried archive is complete.
+#[cfg(unix)]
+fn archive_already_applied(error: &Value, thread: &str) -> bool {
+    let Some(message) = error.get("message").and_then(Value::as_str) else {
+        return false;
+    };
+    let message = message.trim();
+    [
+        "thread not found: ",
+        "thread already archived: ",
+        "no rollout found for thread id ",
+        "no rollout found for thread id: ",
+    ]
+    .iter()
+    .any(|prefix| message.strip_prefix(prefix) == Some(thread))
+        || message == format!("thread {thread} is already archived")
+        || message == "thread already archived"
 }
 
 #[cfg(unix)]
@@ -2314,6 +2348,27 @@ mod tests {
                 .any(|f| f.json()["method"] == "turn/steer"),
             "turn/steer must not be sent when caller expectedTurnId mismatches active turn"
         );
+    }
+
+    #[test]
+    fn provisioned_archive_retry_requires_absence_of_the_requested_thread() {
+        let rejected = |message| json!({"code":-32600, "message":message});
+        for message in [
+            "thread not found: t-9",
+            "thread already archived: t-9",
+            "no rollout found for thread id t-9",
+            "thread already archived",
+        ] {
+            assert!(archive_already_applied(&rejected(message), "t-9"));
+        }
+        for message in [
+            "method not found",
+            "thread not found: t-99",
+            "archive directory not found",
+            "failed to check whether thread already archived",
+        ] {
+            assert!(!archive_already_applied(&rejected(message), "t-9"));
+        }
     }
 
     #[test]
