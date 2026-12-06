@@ -129,6 +129,109 @@ fn codex_launch_control_socket(config_home: &Path) -> PathBuf {
     config_home.join(CODEX_CONTROL_SOCKET_REL)
 }
 
+#[cfg(unix)]
+fn pinned_startup_connection(
+    endpoint: &VendorDaemonLaunchEvidence,
+    timeout: Duration,
+) -> Result<Conn, String> {
+    if !endpoint.config_home.is_absolute()
+        || endpoint.socket != codex_launch_control_socket(&endpoint.config_home)
+    {
+        return Err("managed Codex startup endpoint is not pinned".into());
+    }
+    let (Some(pid), Some(identity)) = (endpoint.peer_pid, endpoint.socket_identity) else {
+        return Err("managed Codex startup peer identity is unavailable".into());
+    };
+    let deadline = Instant::now() + timeout;
+    let stream = connect_unix_with_deadline(&endpoint.socket, deadline)
+        .map_err(|_| "managed Codex startup socket is unavailable")?;
+    if unix_peer_pid(&stream) != Some(pid)
+        || VendorDaemonLaunchEvidence::socket_identity(&endpoint.socket) != Some(identity)
+    {
+        return Err("managed Codex startup peer changed".into());
+    }
+    let (mut conn, _) = Conn::initialize_with_capabilities(stream, deadline, "ferroloop", true)
+        .map_err(|_| "managed Codex startup handshake failed")?;
+    conn.send_initialized()
+        .map_err(|_| "managed Codex startup handshake failed")?;
+    Ok(conn)
+}
+
+pub(super) fn provision_hosted_thread(
+    endpoint: &VendorDaemonLaunchEvidence,
+    cwd: &Path,
+    persona: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    timeout: Duration,
+) -> Result<String, VendorAdapterError> {
+    let fail = |reason: &str| VendorAdapterError::Protocol {
+        vendor: "codex".into(),
+        reason: reason.into(),
+    };
+    #[cfg(unix)]
+    {
+        let mut conn =
+            pinned_startup_connection(endpoint, timeout).map_err(|reason| fail(&reason))?;
+        let mut params = json!({"cwd":cwd,"historyMode":"paginated"});
+        if let Some(model) = model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = effort {
+            params["config"] = json!({"model_reasoning_effort":effort});
+        }
+        let start = conn.rpc_reply(2, "thread/start", params).map_err(|_| {
+            fail("managed Codex daemon could not allocate a thread with paginated history")
+        })?;
+        if let Some(model) = model
+            && start["model"].as_str() != Some(model)
+        {
+            return Err(fail(
+                "managed Codex daemon did not select the requested model",
+            ));
+        }
+        let thread = &start["thread"];
+        let id = thread["id"]
+            .as_str()
+            .filter(|id| crate::startup::valid_thread_id(id))
+            .filter(|_| thread["historyMode"] == "paginated")
+            .ok_or_else(|| fail("managed Codex daemon did not return a paginated native thread"))?;
+        conn.rpc_reply(3, "thread/name/set", json!({"threadId":id,"name":persona}))
+            .map_err(|_| fail("managed Codex daemon could not persist the thread"))?;
+        Ok(id.to_owned())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (endpoint, cwd, persona, model, effort, timeout);
+        Err(fail("managed Codex startup requires a Unix socket"))
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn startup_page(
+    endpoint: &VendorDaemonLaunchEvidence,
+    thread_id: &str,
+) -> Option<Value> {
+    let mut conn = pinned_startup_connection(endpoint, Duration::from_millis(750)).ok()?;
+    let metadata = conn
+        .rpc_reply(
+            2,
+            "thread/read",
+            json!({"threadId":thread_id,"includeTurns":false}),
+        )
+        .ok()?;
+    let thread = &metadata["thread"];
+    if thread["id"] != thread_id || thread["historyMode"] != "paginated" {
+        return None;
+    }
+    conn.rpc_reply(
+        3,
+        "thread/turns/list",
+        json!({"threadId":thread_id,"limit":1,"sortDirection":"asc","itemsView":"full"}),
+    )
+    .ok()
+}
+
 fn codex_prerequisite_refusal(socket: &Path, result: &str) -> LaunchPrerequisiteRefusal {
     // Keep the probe result visible even for a very long path. Do not carry arbitrary peer
     // response/error text, CLI output or environment contents into a durable record.
@@ -888,12 +991,79 @@ pub fn archive_codex_thread(
         });
     }
     let deadline = Instant::now() + timeout;
-    let mut conn = Conn::connect_and_initialize(sock, deadline).map_err(|(_, reason)| {
+    let conn = Conn::connect_and_initialize(sock, deadline).map_err(|(_, reason)| {
         VendorAdapterError::Transport {
             vendor: "codex".into(),
             reason,
         }
     })?;
+    archive_on_connection(conn, thread_id)
+}
+
+pub(super) fn archive_provisioned_thread(
+    endpoint: &VendorDaemonLaunchEvidence,
+    thread: &str,
+    timeout: Duration,
+) -> Result<TeardownOutcome, VendorAdapterError> {
+    #[cfg(unix)]
+    {
+        let mut conn = pinned_startup_connection(endpoint, timeout).map_err(|reason| {
+            VendorAdapterError::Transport {
+                vendor: "codex".into(),
+                reason,
+            }
+        })?;
+        let response = conn.rpc_reply(2, "thread/archive", json!({ "threadId": thread }));
+        let _ = conn.send(OP_CLOSE, &1000u16.to_be_bytes());
+        match response {
+            Ok(result) if result.is_object() => Ok(TeardownOutcome::Completed),
+            Err(RpcReplyError::Rejected(error)) if archive_already_applied(&error, thread) => {
+                Ok(TeardownOutcome::AlreadyAbsent)
+            }
+            other => Err(VendorAdapterError::Protocol {
+                vendor: "codex".into(),
+                reason: match other {
+                    Err(RpcReplyError::Rejected(error)) => describe_rpc_error(&error),
+                    Err(RpcReplyError::Protocol(reason)) => reason,
+                    Ok(_) => "invalid thread/archive response".into(),
+                },
+            }),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (endpoint, thread, timeout);
+        Err(VendorAdapterError::Transport {
+            vendor: "codex".into(),
+            reason: NON_UNIX_CONTROL_SOCKET_REASON.into(),
+        })
+    }
+}
+
+/// Only a rejection about the requested thread proves that a retried archive is complete.
+#[cfg(unix)]
+fn archive_already_applied(error: &Value, thread: &str) -> bool {
+    let Some(message) = error.get("message").and_then(Value::as_str) else {
+        return false;
+    };
+    let message = message.trim();
+    [
+        "thread not found: ",
+        "thread already archived: ",
+        "no rollout found for thread id ",
+        "no rollout found for thread id: ",
+    ]
+    .iter()
+    .any(|prefix| message.strip_prefix(prefix) == Some(thread))
+        || message == format!("thread {thread} is already archived")
+        || message == "thread already archived"
+}
+
+#[cfg(unix)]
+fn archive_on_connection(
+    mut conn: Conn,
+    thread_id: &str,
+) -> Result<TeardownOutcome, VendorAdapterError> {
     conn.send_json(&json!({
         "id": 2,
         "method": "thread/archive",
@@ -1245,6 +1415,15 @@ impl Conn {
         deadline: Instant,
         client_name: &str,
     ) -> Result<(Self, Value), (RpcStage, String)> {
+        Self::initialize_with_capabilities(stream, deadline, client_name, false)
+    }
+
+    fn initialize_with_capabilities(
+        stream: UnixStream,
+        deadline: Instant,
+        client_name: &str,
+        experimental_api: bool,
+    ) -> Result<(Self, Value), (RpcStage, String)> {
         let mut conn = Self {
             stream,
             rbuf: Vec::new(),
@@ -1252,12 +1431,12 @@ impl Conn {
             deadline,
         };
         conn.handshake().map_err(|msg| (RpcStage::Handshake, msg))?;
-        conn.send_json(&json!({
-            "id": 1,
-            "method": "initialize",
-            "params": { "clientInfo": { "name": client_name, "version": "0.1.0" } },
-        }))
-        .map_err(|msg| (RpcStage::Initialize, msg))?;
+        let mut params = json!({"clientInfo":{"name": client_name, "version":"0.1.0"}});
+        if experimental_api {
+            params["capabilities"] = json!({"experimentalApi":true});
+        }
+        conn.send_json(&json!({"id":1, "method":"initialize", "params":params}))
+            .map_err(|msg| (RpcStage::Initialize, msg))?;
         let result = conn
             .await_rpc_result(1, "initialize", RpcStage::Initialize)
             .map_err(|(_, msg)| (RpcStage::Initialize, msg))?;
@@ -1847,6 +2026,89 @@ mod tests {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervisor_thread_is_allocated_on_the_checked_peer_and_persisted() {
+        let home = tempfile::tempdir().unwrap();
+        let socket = codex_launch_control_socket(home.path());
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let thread = "aaaaaaaa-0000-4000-8000-000000000001";
+        let server = spawn_fake_server_at(&socket, move |conn| {
+            conn.handshake();
+            assert_eq!(
+                conn.expect_json()["params"]["capabilities"]["experimentalApi"],
+                true
+            );
+            conn.send_text(r#"{"id":1,"result":{}}"#);
+            assert_eq!(conn.expect_json()["method"], "initialized");
+            let start = conn.expect_json();
+            assert_eq!(start["method"], "thread/start");
+            assert_eq!(
+                start["params"],
+                json!({"cwd":"/fixture","historyMode":"paginated"})
+            );
+            conn.send_text(
+                &json!({"id":2,"result":{"thread":{"id":thread,"historyMode":"paginated"}}})
+                    .to_string(),
+            );
+            let persist = conn.expect_json();
+            assert_eq!(persist["method"], "thread/name/set");
+            assert_eq!(
+                persist["params"],
+                json!({"threadId":thread,"name":"fixture"})
+            );
+            conn.send_text(r#"{"id":3,"result":{}}"#);
+        });
+        let endpoint = VendorDaemonLaunchEvidence {
+            config_home: home.path().into(),
+            socket_identity: VendorDaemonLaunchEvidence::socket_identity(&socket),
+            socket,
+            peer_pid: Some(std::process::id()),
+        };
+        assert_eq!(
+            provision_hosted_thread(
+                &endpoint,
+                Path::new("/fixture"),
+                "fixture",
+                None,
+                None,
+                CODEX_RPC_TIMEOUT
+            )
+            .unwrap(),
+            thread
+        );
+        server.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervisor_allocation_refuses_a_changed_peer_before_sending_any_request() {
+        let home = tempfile::tempdir().unwrap();
+        let socket = codex_launch_control_socket(home.path());
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let server = spawn_fake_server_at(&socket, |conn| {
+            assert_eq!(conn.stream.read(&mut [0; 1]).unwrap(), 0)
+        });
+        let endpoint = VendorDaemonLaunchEvidence {
+            config_home: home.path().into(),
+            socket_identity: VendorDaemonLaunchEvidence::socket_identity(&socket),
+            socket,
+            peer_pid: Some(u32::MAX),
+        };
+        assert!(
+            provision_hosted_thread(
+                &endpoint,
+                Path::new("/fixture"),
+                "fixture",
+                None,
+                None,
+                CODEX_RPC_TIMEOUT
+            )
+            .is_err()
+        );
+        assert!(server.join().unwrap().is_empty());
+    }
+
     #[test]
     fn initialize_version_uses_server_product_instead_of_client_comment() {
         assert_eq!(
@@ -2086,6 +2348,27 @@ mod tests {
                 .any(|f| f.json()["method"] == "turn/steer"),
             "turn/steer must not be sent when caller expectedTurnId mismatches active turn"
         );
+    }
+
+    #[test]
+    fn provisioned_archive_retry_requires_absence_of_the_requested_thread() {
+        let rejected = |message| json!({"code":-32600, "message":message});
+        for message in [
+            "thread not found: t-9",
+            "thread already archived: t-9",
+            "no rollout found for thread id t-9",
+            "thread already archived",
+        ] {
+            assert!(archive_already_applied(&rejected(message), "t-9"));
+        }
+        for message in [
+            "method not found",
+            "thread not found: t-99",
+            "archive directory not found",
+            "failed to check whether thread already archived",
+        ] {
+            assert!(!archive_already_applied(&rejected(message), "t-9"));
+        }
     }
 
     #[test]

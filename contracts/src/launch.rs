@@ -127,6 +127,18 @@ impl AttachOrResumeRequest {
     }
 }
 
+/// Immutable launch facts used to verify a native startup registration.
+pub struct HostedStartupClaim<'a> {
+    pub endpoint: &'a VendorDaemonLaunchEvidence,
+    pub vendor_session_id: &'a str,
+    pub cwd: &'a Path,
+    pub persona: &'a str,
+    pub project: &'a str,
+    pub role: &'a str,
+    pub generation: &'a str,
+    pub prompt_digest: &'a str,
+}
+
 /// A launch prerequisite that is unavailable before a vendor process is started.
 /// Separate from launch-plan validation and runtime failures, so schedulers do not spend
 /// their crash budget waiting for an external prerequisite.
@@ -334,6 +346,53 @@ pub trait Launch: Adapter {
 /// hosted operation supports fallback. Implementations must override
 /// [`Launch::prepare_launch`] and [`Session::archive`].
 pub trait VendorHostAdapter: Launch + Session {
+    /// Allocate a fresh native thread on the same daemon that passed launch preflight.
+    fn provision_hosted_thread(
+        &self,
+        _endpoint: &VendorDaemonLaunchEvidence,
+        _cwd: &Path,
+        _persona: &str,
+        _model: Option<&str>,
+        _effort: Option<&str>,
+    ) -> Result<String, VendorAdapterError> {
+        Err(VendorAdapterError::Unsupported {
+            vendor: self.vendor_id().into(),
+            operation: "provision_hosted_thread".into(),
+            reason: "native provisioning unavailable".into(),
+        })
+    }
+
+    /// Archive only on the same peer that allocated this thread.
+    fn archive_provisioned_thread(
+        &self,
+        _endpoint: &VendorDaemonLaunchEvidence,
+        _thread: &str,
+    ) -> Result<crate::TeardownOutcome, VendorAdapterError> {
+        Err(VendorAdapterError::Unsupported {
+            vendor: self.vendor_id().into(),
+            operation: "archive_provisioned_thread".into(),
+            reason: "bound archive unavailable".into(),
+        })
+    }
+
+    /// Render a launch bound to the freshly allocated native thread. A discovered session ID alone never opts a launch into this operation.
+    fn prepare_bound_launch(
+        &self,
+        _request: &VendorLaunchRequest,
+        _thread: &str,
+    ) -> Result<VendorLaunchPlan, VendorAdapterError> {
+        Err(VendorAdapterError::Unsupported {
+            vendor: self.vendor_id().into(),
+            operation: "prepare_bound_launch".into(),
+            reason: "native binding unavailable".into(),
+        })
+    }
+
+    /// Inspect the native startup turn for a successful generation-bound registration.
+    fn confirms_startup(&self, _claim: &HostedStartupClaim<'_>) -> bool {
+        false
+    }
+
     /// Optional environment variable overriding the binary path (for example `"FL_WIRE_CODEX_BIN"`).
     fn binary_env_var(&self) -> Option<&str> {
         None
