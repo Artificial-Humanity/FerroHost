@@ -342,14 +342,35 @@ fn initialize_server_version(result: &Value) -> Option<&str> {
 #[cfg(not(unix))]
 const NON_UNIX_CONTROL_SOCKET_REASON: &str = "codex unix:// control socket requires a Unix host";
 
+/// Metadata observed for the requested native Codex thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexThreadReadiness {
+    /// The matching thread reported `notLoaded`. This evidence does not authorize a retry.
+    NotLoaded,
+    /// The existing adapter readiness classification for other thread statuses.
+    Readiness(AdapterReadiness),
+}
+
 /// Probe `thread/read` over the Codex app-server control socket and map `thread.status.type`
 /// into [`AdapterReadiness`].
-#[cfg(not(unix))]
 pub fn probe_codex_thread_readiness(
+    sock: &Path,
+    thread_id: &str,
+    timeout: Duration,
+) -> Result<AdapterReadiness, String> {
+    probe_codex_thread_readiness_evidence(sock, thread_id, timeout).map(|evidence| match evidence {
+        CodexThreadReadiness::NotLoaded => AdapterReadiness::Starting,
+        CodexThreadReadiness::Readiness(readiness) => readiness,
+    })
+}
+
+/// Read the requested thread's metadata once. This probe does not submit input or resume a thread.
+#[cfg(not(unix))]
+pub fn probe_codex_thread_readiness_evidence(
     _sock: &Path,
     _thread_id: &str,
     _timeout: Duration,
-) -> Result<AdapterReadiness, String> {
+) -> Result<CodexThreadReadiness, String> {
     Err(NON_UNIX_CONTROL_SOCKET_REASON.to_string())
 }
 
@@ -601,14 +622,13 @@ fn classify_launch_auth_error(error: &Value) -> LaunchSignInIssue {
     }
 }
 
-/// Probe `thread/read` over the Codex app-server control socket and map `thread.status.type`
-/// into [`AdapterReadiness`].
+/// Read the requested thread's metadata once. This probe does not submit input or resume a thread.
 #[cfg(unix)]
-pub fn probe_codex_thread_readiness(
+pub fn probe_codex_thread_readiness_evidence(
     sock: &Path,
     thread_id: &str,
     timeout: Duration,
-) -> Result<AdapterReadiness, String> {
+) -> Result<CodexThreadReadiness, String> {
     let deadline = Instant::now() + timeout;
     let mut conn = Conn::connect_and_initialize(sock, deadline).map_err(|(_, msg)| msg)?;
     conn.send_json(&json!({
@@ -627,11 +647,14 @@ pub fn probe_codex_thread_readiness(
     let readiness = match thread["status"]["type"].as_str() {
         Some("idle") => AdapterReadiness::ReadyIdle,
         Some("active") => AdapterReadiness::Busy,
+        Some("notLoaded") if !thread_id.trim().is_empty() => {
+            return Ok(CodexThreadReadiness::NotLoaded);
+        }
         Some("notLoaded") => AdapterReadiness::Starting,
         Some("systemError") => AdapterReadiness::Exited,
         _ => AdapterReadiness::Unknown,
     };
-    Ok(readiness)
+    Ok(CodexThreadReadiness::Readiness(readiness))
 }
 
 /// Submit a turn (or `/compact` via `thread/compact/start`) over the Codex app-server control
@@ -1999,6 +2022,13 @@ mod tests {
         script: impl FnOnce(&mut ServerConn) + Send + 'static,
     ) -> JoinHandle<Vec<Received>> {
         let listener = UnixListener::bind(socket).expect("bind fake control socket");
+        spawn_fake_server_on(listener, script)
+    }
+
+    fn spawn_fake_server_on(
+        listener: UnixListener,
+        script: impl FnOnce(&mut ServerConn) + Send + 'static,
+    ) -> JoinHandle<Vec<Received>> {
         std::thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
             let give_up = Instant::now() + Duration::from_secs(3);
@@ -2024,6 +2054,157 @@ mod tests {
             script(&mut conn);
             conn.log
         })
+    }
+
+    fn thread_read_exchange<T>(
+        reply: Value,
+        thread_id: &'static str,
+        call: impl FnOnce(&Path, &str, Duration) -> T,
+    ) -> T {
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("codex.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = spawn_fake_server_on(listener.try_clone().unwrap(), move |conn| {
+            conn.handshake();
+            assert_eq!(conn.expect_json()["method"], "initialize");
+            conn.send_text(r#"{"id":1,"result":{}}"#);
+            assert_eq!(conn.expect_json()["method"], "initialized");
+            assert_eq!(
+                conn.expect_json(),
+                json!({
+                    "id": 2, "method": "thread/read",
+                    "params": {"threadId": thread_id, "includeTurns": false},
+                })
+            );
+            conn.send_text(&reply.to_string());
+            conn.drain_until_eof();
+        });
+        let result = call(&sock, thread_id, Duration::from_secs(1));
+        let requests = server
+            .join()
+            .unwrap()
+            .iter()
+            .filter(|frame| frame.opcode == OP_TEXT)
+            .map(|frame| frame.json()["method"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(requests, ["initialize", "initialized", "thread/read"]);
+        assert!(
+            matches!(
+                listener.accept(),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock
+            ),
+            "unexpected second app-server connection"
+        );
+        result
+    }
+
+    fn thread_read_reply(thread_id: &str, status: Value) -> Value {
+        json!({"id": 2, "result": {"thread": {
+            "id": thread_id, "status": status, "canAcceptDirectInput": true,
+        }}})
+    }
+
+    #[test]
+    fn thread_readiness_evidence_preserves_exact_unloaded_and_existing_readiness() {
+        let unloaded = thread_read_reply("thread-42", json!({"type": "notLoaded"}));
+        assert_eq!(
+            thread_read_exchange(
+                unloaded.clone(),
+                "thread-42",
+                probe_codex_thread_readiness_evidence
+            ),
+            Ok(CodexThreadReadiness::NotLoaded)
+        );
+        assert_eq!(
+            thread_read_exchange(unloaded, "thread-42", probe_codex_thread_readiness),
+            Ok(AdapterReadiness::Starting)
+        );
+        assert_eq!(
+            thread_read_exchange(
+                thread_read_reply("", json!({"type": "notLoaded"})),
+                "",
+                probe_codex_thread_readiness_evidence,
+            ),
+            Ok(CodexThreadReadiness::Readiness(AdapterReadiness::Starting))
+        );
+        for (status, readiness) in [
+            (json!({"type": "idle"}), AdapterReadiness::ReadyIdle),
+            (json!({"type": "active"}), AdapterReadiness::Busy),
+            (json!({"type": "systemError"}), AdapterReadiness::Exited),
+            (json!({"type": "futureState"}), AdapterReadiness::Unknown),
+            (json!({}), AdapterReadiness::Unknown),
+        ] {
+            let reply = thread_read_reply("thread-42", status);
+            assert_eq!(
+                thread_read_exchange(
+                    reply.clone(),
+                    "thread-42",
+                    probe_codex_thread_readiness_evidence
+                ),
+                Ok(CodexThreadReadiness::Readiness(readiness))
+            );
+            assert_eq!(
+                thread_read_exchange(reply, "thread-42", probe_codex_thread_readiness),
+                Ok(readiness)
+            );
+        }
+    }
+
+    #[test]
+    fn thread_readiness_evidence_distinguishes_mismatched_and_ambiguous_replies() {
+        let unloaded = thread_read_reply("thread-42", json!({"type": "notLoaded"}));
+        let mut wrong_rpc_id = unloaded.clone();
+        wrong_rpc_id["id"] = json!(9);
+        let mut ambiguous = unloaded;
+        ambiguous["error"] = json!({"code": -32603, "message": "ambiguous"});
+        for (reply, message) in [
+            (
+                thread_read_reply("different-thread", json!({"type": "notLoaded"})),
+                "thread/read response did not match the requested threadId",
+            ),
+            (
+                wrong_rpc_id,
+                "Codex app-server response ID did not match `thread/read`",
+            ),
+            (
+                ambiguous,
+                "Codex app-server sent a malformed response to `thread/read`",
+            ),
+        ] {
+            assert_eq!(
+                thread_read_exchange(
+                    reply.clone(),
+                    "thread-42",
+                    probe_codex_thread_readiness_evidence
+                ),
+                Err(message.into())
+            );
+            assert_eq!(
+                thread_read_exchange(reply, "thread-42", probe_codex_thread_readiness),
+                Err(message.into())
+            );
+        }
+    }
+
+    #[test]
+    fn thread_readiness_unloaded_refuses_native_submit_and_steer_before_mutation() {
+        let reply = thread_read_reply("thread-42", json!({"type": "notLoaded"}));
+        assert_eq!(
+            thread_read_exchange(reply.clone(), "thread-42", |sock, id, timeout| {
+                submit_codex_turn(sock, id, "fixture", timeout)
+            }),
+            TurnDeliveryOutcome::Rejected {
+                reason: "thread `thread-42` is `notLoaded`, not `idle`".into(),
+            }
+        );
+        assert_eq!(
+            thread_read_exchange(reply, "thread-42", |sock, id, timeout| {
+                steer_codex_turn(sock, id, None, "fixture", timeout)
+            }),
+            TurnDeliveryOutcome::Rejected {
+                reason: "thread/read did not prove an active thread accepting direct input (status `notLoaded`)".into(),
+            }
+        );
     }
 
     #[cfg(target_os = "linux")]
