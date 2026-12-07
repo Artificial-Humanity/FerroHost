@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use fl_host_proto::HostError;
@@ -219,17 +220,15 @@ pub fn spawn_supervised(
         }),
         Err(err) => {
             drop(control);
-            let released = handoff.release.is_some();
-            match cleanup_failed_handoff(&mut child, status, handoff) {
+            match cleanup_failed_handoff(&mut child, status, &handoff) {
                 Ok(()) => Err(err),
                 Err(refusal) => {
-                    if released && matches!(child.try_wait(), Ok(None)) {
+                    if let Some(release) = handoff.release
+                        && !matches!(child.try_wait(), Ok(Some(_)))
+                    {
                         // The retained registry row bounds these waiters through
                         // the session limit. A late exit alone cannot retire it.
-                        // Keep reaping independent of bounded Host shutdown.
-                        let _ = std::thread::Builder::new().spawn(move || {
-                            let _ = child.wait();
-                        });
+                        let _ = release.reaper.send(child);
                     }
                     Err(HostError::from(refusal))
                 }
@@ -241,13 +240,33 @@ pub fn spawn_supervised(
 #[derive(Default)]
 struct Handoff {
     proven_vendor: Option<(u32, u64)>,
-    release: Option<ReleaseStatus>,
+    release: Option<Release>,
+}
+
+struct Release {
+    status: ReleaseStatus,
+    reaper: SyncSender<Child>,
 }
 
 enum ReleaseStatus {
     AwaitingExec,
     ExecRejected,
     CleanupReported(bool),
+}
+
+fn reserve_late_reaper(fail_after_publish: bool) -> io::Result<SyncSender<Child>> {
+    if fail_after_publish {
+        return Err(io::Error::from_raw_os_error(libc::EAGAIN));
+    }
+    let (sender, receiver) = sync_channel::<Child>(1);
+    let waiter = std::thread::Builder::new().spawn(move || {
+        if let Ok(mut child) = receiver.recv() {
+            let _ = child.wait();
+        }
+    })?;
+    // A late exit must stay independent of bounded Host shutdown.
+    drop(waiter);
+    Ok(sender)
 }
 
 struct VendorLaunch<'a> {
@@ -325,24 +344,27 @@ fn handshake(
         supervisor_start,
         pgid,
     )?;
-    if fail_after_publish {
-        return Err(HostError::Protocol("handshake".into()));
-    }
     let go = to_line(&DaemonMsg::Go).map_err(HostError::Protocol)?;
+    // Reserve the waiter while pre-release abort is still possible.
+    let reaper = reserve_late_reaper(fail_after_publish)
+        .map_err(|err| HostError::Io(format!("handshake reaper reservation: {err}")))?;
     control.write_all(&go)?;
     // Go is a single frame smaller than PIPE_BUF. A successful write allows
     // the vendor to exec and create descendants before its acknowledgement.
-    handoff.release = Some(ReleaseStatus::AwaitingExec);
+    let release = handoff.release.insert(Release {
+        status: ReleaseStatus::AwaitingExec,
+        reaper,
+    });
     match read_supervisor(status, HANDOFF_TIMEOUT)? {
         Some(SupervisorMsg::Exec { ok: true, .. }) => {
             Ok((vendor_pid, vendor_start, supervisor_start, pgid))
         }
         Some(SupervisorMsg::Exec { error, .. }) => {
-            handoff.release = Some(ReleaseStatus::ExecRejected);
+            release.status = ReleaseStatus::ExecRejected;
             Err(HostError::Protocol(error))
         }
         Some(SupervisorMsg::Cleanup { complete }) => {
-            handoff.release = Some(ReleaseStatus::CleanupReported(complete));
+            release.status = ReleaseStatus::CleanupReported(complete);
             Err(HostError::Protocol("exec ack".into()))
         }
         _ => Err(HostError::Protocol("exec ack".into())),
@@ -352,15 +374,15 @@ fn handshake(
 fn cleanup_failed_handoff(
     child: &mut Child,
     mut status: File,
-    handoff: Handoff,
+    handoff: &Handoff,
 ) -> Result<(), ContainmentRefusal> {
-    let Some(release) = handoff.release else {
+    let Some(release) = &handoff.release else {
         return abort_supervised(child, handoff.proven_vendor);
     };
     // Control EOF has requested cleanup. After Go, the supervisor must keep
     // ownership long enough to signal and reap possible vendor descendants.
     let deadline = Instant::now() + CLEANUP_DEADLINE;
-    let complete = match release {
+    let complete = match release.status {
         ReleaseStatus::AwaitingExec => await_cleanup_report(&mut status, deadline),
         ReleaseStatus::ExecRejected => true,
         ReleaseStatus::CleanupReported(complete) => complete,

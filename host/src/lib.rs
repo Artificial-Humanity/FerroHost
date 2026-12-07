@@ -66,7 +66,7 @@ pub struct OpenOptions {
     pub supervisor_bin: PathBuf,
     pub crash_at: Option<CrashPoint>,
     pub recover_hold: Option<PathBuf>,
-    /// Test seam. Publish succeeds, then the handshake fails so abort runs at once.
+    /// Unix test seam. Fail reaper reservation after publication to exercise pre-Go abort.
     pub fail_handshake_after_publish: bool,
     pub before_signal: Option<SignalHook>,
 }

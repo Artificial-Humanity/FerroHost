@@ -1568,6 +1568,12 @@ fn supervisor_cleans_vendor_when_exec_ack_has_no_reader() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn unavailable_reaper_refuses_go_and_retires_survivor_record() {
+    delayed_supervisor_status(StatusRelay::ReaperUnavailable);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn post_go_late_exec_ack_waits_for_owned_cleanup() {
     delayed_supervisor_status(StatusRelay::LateAck);
 }
@@ -1593,6 +1599,7 @@ fn post_go_supervisor_is_reaped_after_host_shutdown() {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 enum StatusRelay {
+    ReaperUnavailable,
     LateAck,
     LostCleanup,
     CleanupFirst,
@@ -1615,9 +1622,17 @@ fn delayed_supervisor_status(relay: StatusRelay) {
     listener.set_nonblocking(true).expect("bounded accept");
     let mut opts = base_opts(&endpoint);
     opts.supervisor_bin = supervisor_bin;
+    let reaper_unavailable = matches!(relay, StatusRelay::ReaperUnavailable);
+    opts.fail_handshake_after_publish = reaper_unavailable;
     let host = Host::open(opts).expect("open");
+    let marker = dir.path().join("vendor-executed");
+    let vendor_spec = if reaper_unavailable {
+        spec("late-ack", &["marker", marker.to_str().unwrap()])
+    } else {
+        spec("late-ack", &["detach"])
+    };
     let late_supervisor = std::thread::scope(|scope| {
-        let spawn = scope.spawn(|| host.spawn(&spec("late-ack", &["detach"])));
+        let spawn = scope.spawn(|| host.spawn(&vendor_spec));
         let deadline = Instant::now() + Duration::from_secs(4);
         let (stream, _) = loop {
             match listener.accept() {
@@ -1645,9 +1660,59 @@ fn delayed_supervisor_status(relay: StatusRelay) {
         let supervisor = PinFixture::new(supervisor_pid);
         let _vendor = PinFixture::new(vendor_pid);
         assert_eq!(identity["op"], "identity");
+        if reaper_unavailable {
+            // Keep the supervisor from consuming a stray Go. The exported
+            // control reader will observe any bytes Host writes after Spawn.
+            supervisor.signal(libc::SIGSTOP);
+            let supervisor_pid = i32::try_from(supervisor_pid).unwrap();
+            let mut stopped = 0;
+            loop {
+                let result = unsafe {
+                    libc::waitpid(
+                        supervisor_pid,
+                        &mut stopped,
+                        libc::WUNTRACED | libc::WNOHANG,
+                    )
+                };
+                if result == supervisor_pid {
+                    assert!(libc::WIFSTOPPED(stopped));
+                    break;
+                }
+                assert_eq!(result, 0, "waiting for supervisor stop");
+                assert!(Instant::now() < deadline, "supervisor did not stop");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         status
             .write_all(identity_line.as_bytes())
             .expect("identity");
+        if reaper_unavailable {
+            let error = spawn.join().unwrap().expect_err("reaper admission");
+            assert!(
+                matches!(error, fl_host_proto::HostError::Io(ref detail) if detail.contains("handshake reaper reservation")),
+                "{error}"
+            );
+            let mut pfd = libc::pollfd {
+                fd: control.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            assert_eq!(unsafe { libc::poll(&mut pfd, 1, 1000) }, 1, "control EOF");
+            assert_ne!(pfd.revents & libc::POLLHUP, 0, "control writer remains");
+            assert_eq!(
+                std::fs::File::from(control).read(&mut [0]).unwrap(),
+                0,
+                "Go was written"
+            );
+            assert!(!marker.exists(), "vendor reached exec");
+            let registry = read_registry(&endpoint).expect("registry");
+            assert!(registry.high_water > 0, "identity was not published");
+            assert!(
+                registry.sessions.is_empty(),
+                "confirmed abort must retire the row"
+            );
+            return None;
+        }
         let (ack_line, ack) = relay_message(&mut stream).expect("ack");
         assert_eq!(ack["op"], "exec");
         assert_eq!(ack["ok"], true);
@@ -1711,6 +1776,7 @@ fn delayed_supervisor_status(relay: StatusRelay) {
             .iter()
             .any(|row| row.session == "late-ack");
         match relay {
+            StatusRelay::ReaperUnavailable => unreachable!(),
             StatusRelay::LateAck => {
                 assert!(matches!(error, fl_host_proto::HostError::FrameTimeout));
                 assert!(!retained, "confirmed cleanup must retire the row");
