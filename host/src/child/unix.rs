@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use fl_host_proto::HostError;
@@ -184,7 +185,7 @@ pub fn spawn_supervised(
         .unwrap_or(0);
     let mut status = File::from(status_r);
     let mut control = File::from(control_w);
-    let mut proven = None;
+    let mut handoff = Handoff::default();
     let outcome = handshake(
         &mut child,
         &mut control,
@@ -199,7 +200,7 @@ pub fn spawn_supervised(
         },
         publish,
         fail_after_publish,
-        &mut proven,
+        &mut handoff,
     );
     match outcome {
         Ok((vendor_pid, vendor_start, supervisor_start, pgid)) => Ok(Supervised {
@@ -219,14 +220,53 @@ pub fn spawn_supervised(
         }),
         Err(err) => {
             drop(control);
-            // Dropping the control pipe asks a live supervisor to abort its own vendor.
-            // A numeric kill here would also drop the subreaper and reparent a gated vendor.
-            match abort_supervised(&mut child, proven) {
+            match cleanup_failed_handoff(&mut child, status, &handoff) {
                 Ok(()) => Err(err),
-                Err(refusal) => Err(HostError::from(refusal)),
+                Err(refusal) => {
+                    if let Some(release) = handoff.release
+                        && !matches!(child.try_wait(), Ok(Some(_)))
+                    {
+                        // The retained registry row bounds these waiters through
+                        // the session limit. A late exit alone cannot retire it.
+                        let _ = release.reaper.send(child);
+                    }
+                    Err(HostError::from(refusal))
+                }
             }
         }
     }
+}
+
+#[derive(Default)]
+struct Handoff {
+    proven_vendor: Option<(u32, u64)>,
+    release: Option<Release>,
+}
+
+struct Release {
+    status: ReleaseStatus,
+    reaper: SyncSender<Child>,
+}
+
+enum ReleaseStatus {
+    AwaitingExec,
+    ExecRejected,
+    CleanupReported(bool),
+}
+
+fn reserve_late_reaper(fail_after_publish: bool) -> io::Result<SyncSender<Child>> {
+    if fail_after_publish {
+        return Err(io::Error::from_raw_os_error(libc::EAGAIN));
+    }
+    let (sender, receiver) = sync_channel::<Child>(1);
+    let waiter = std::thread::Builder::new().spawn(move || {
+        if let Ok(mut child) = receiver.recv() {
+            let _ = child.wait();
+        }
+    })?;
+    // A late exit must stay independent of bounded Host shutdown.
+    drop(waiter);
+    Ok(sender)
 }
 
 struct VendorLaunch<'a> {
@@ -245,7 +285,7 @@ fn handshake(
     launch: VendorLaunch<'_>,
     publish: impl FnOnce(u32, u64, u32, u64, u32) -> Result<(), HostError>,
     fail_after_publish: bool,
-    proven: &mut Option<(u32, u64)>,
+    handoff: &mut Handoff,
 ) -> Result<(u32, u64, u64, u32), HostError> {
     let VendorLaunch {
         argv,
@@ -296,7 +336,7 @@ fn handshake(
     {
         return Err(HostError::Protocol("unproven ownership".into()));
     }
-    *proven = Some((vendor_pid, vendor_start));
+    handoff.proven_vendor = Some((vendor_pid, vendor_start));
     publish(
         vendor_pid,
         vendor_start,
@@ -304,17 +344,87 @@ fn handshake(
         supervisor_start,
         pgid,
     )?;
-    if fail_after_publish {
-        return Err(HostError::Protocol("handshake".into()));
-    }
     let go = to_line(&DaemonMsg::Go).map_err(HostError::Protocol)?;
+    // Reserve the waiter while pre-release abort is still possible.
+    let reaper = reserve_late_reaper(fail_after_publish)
+        .map_err(|err| HostError::Io(format!("handshake reaper reservation: {err}")))?;
     control.write_all(&go)?;
+    // Go is a single frame smaller than PIPE_BUF. A successful write allows
+    // the vendor to exec and create descendants before its acknowledgement.
+    let release = handoff.release.insert(Release {
+        status: ReleaseStatus::AwaitingExec,
+        reaper,
+    });
     match read_supervisor(status, HANDOFF_TIMEOUT)? {
         Some(SupervisorMsg::Exec { ok: true, .. }) => {
             Ok((vendor_pid, vendor_start, supervisor_start, pgid))
         }
-        Some(SupervisorMsg::Exec { error, .. }) => Err(HostError::Protocol(error)),
+        Some(SupervisorMsg::Exec { error, .. }) => {
+            release.status = ReleaseStatus::ExecRejected;
+            Err(HostError::Protocol(error))
+        }
+        Some(SupervisorMsg::Cleanup { complete }) => {
+            release.status = ReleaseStatus::CleanupReported(complete);
+            Err(HostError::Protocol("exec ack".into()))
+        }
         _ => Err(HostError::Protocol("exec ack".into())),
+    }
+}
+
+fn cleanup_failed_handoff(
+    child: &mut Child,
+    mut status: File,
+    handoff: &Handoff,
+) -> Result<(), ContainmentRefusal> {
+    let Some(release) = &handoff.release else {
+        return abort_supervised(child, handoff.proven_vendor);
+    };
+    // Control EOF has requested cleanup. After Go, the supervisor must keep
+    // ownership long enough to signal and reap possible vendor descendants.
+    let deadline = Instant::now() + CLEANUP_DEADLINE;
+    let complete = match release.status {
+        ReleaseStatus::AwaitingExec => await_cleanup_report(&mut status, deadline),
+        ReleaseStatus::ExecRejected => true,
+        ReleaseStatus::CleanupReported(complete) => complete,
+    };
+    drop(status);
+    wait_for_supervisor_exit(child, deadline)?;
+    if complete {
+        Ok(())
+    } else {
+        Err(ContainmentRefusal::CleanupUnresolved)
+    }
+}
+
+fn await_cleanup_report(status: &mut File, deadline: Instant) -> bool {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match read_supervisor(status, left) {
+            Ok(Some(SupervisorMsg::Cleanup { complete })) => return complete,
+            // A late Exec acknowledgement cannot restore expired admission.
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return false,
+        }
+    }
+}
+
+fn wait_for_supervisor_exit(
+    child: &mut Child,
+    deadline: Instant,
+) -> Result<(), ContainmentRefusal> {
+    loop {
+        if child
+            .try_wait()
+            .map_err(|_| ContainmentRefusal::CleanupUnresolved)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ContainmentRefusal::CleanupUnresolved);
+        }
+        std::thread::sleep(left.min(Duration::from_millis(20)));
     }
 }
 
@@ -340,18 +450,7 @@ fn abort_supervised(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = vendor;
-        let deadline = Instant::now() + CLEANUP_DEADLINE;
-        while Instant::now() < deadline {
-            if child.try_wait().ok().flatten().is_some() {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if child.try_wait().ok().flatten().is_some() {
-            Ok(())
-        } else {
-            Err(ContainmentRefusal::CleanupUnresolved)
-        }
+        wait_for_supervisor_exit(child, Instant::now() + CLEANUP_DEADLINE)
     }
 }
 

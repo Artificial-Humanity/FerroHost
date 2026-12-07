@@ -66,7 +66,7 @@ pub struct OpenOptions {
     pub supervisor_bin: PathBuf,
     pub crash_at: Option<CrashPoint>,
     pub recover_hold: Option<PathBuf>,
-    /// Test seam. Publish succeeds, then the handshake fails so abort runs at once.
+    /// Unix test seam. Fail reaper reservation after publication to exercise pre-Go abort.
     pub fail_handshake_after_publish: bool,
     pub before_signal: Option<SignalHook>,
 }
@@ -802,7 +802,7 @@ impl Host {
         let supervised = match supervised {
             Ok(spawned) => spawned,
             Err(err) => {
-                // Pidfd abort could not prove both processes. Keep the durable record.
+                // Keep the durable record when the failed handoff lacks cleanup proof.
                 if refusal(&err) != Some(ContainmentRefusal::CleanupUnresolved) {
                     Self::retire_epoch_keep(this, spec.session.as_str(), epoch);
                 }
@@ -1280,7 +1280,7 @@ impl Drop for Host {
 impl HostInner {
     fn alert(&self, text: &str) {
         let mut registry = self.registry.lock().unwrap_or_else(|err| err.into_inner());
-        registry.alerts.push(text.to_owned());
+        registry.record_alert(text);
         let _ = publish(&self.path, &registry, None);
     }
 
@@ -1650,7 +1650,7 @@ fn recover(
         match cleanup_recorded(&targets, hook, deadline) {
             Ok(()) => {}
             Err(err) => {
-                registry.alerts.push(err.as_str().to_owned());
+                registry.record_alert(err.as_str());
                 kept.push(session);
                 failure = Some(err);
             }
@@ -2441,6 +2441,27 @@ mod deadline_tests {
         assert!(!cleanup_deadline_expired(None, now));
         assert!(!cleanup_deadline_expired(Some(now), now));
         assert!(cleanup_deadline_expired(Some(running_since), now));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_runtime_alerts_retain_recent_history_and_allow_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let endpoint = unresolved_endpoint(dir.path());
+        let host = Host::open(OpenOptions::new(HostConfig::new(endpoint.clone()))).expect("open");
+        let history: Vec<_> = (0..1000).map(|n| format!("alert {n}")).collect();
+        host.inner.registry.lock().unwrap().alerts = history.clone();
+
+        host.inner.alert("new alert");
+        host.inner.alert("new alert");
+        host.shutdown().expect("shutdown");
+
+        let reopened = Host::open(OpenOptions::new(HostConfig::new(endpoint))).expect("reopen");
+        let alerts = reopened.alerts();
+        assert_eq!(alerts.len(), history.len());
+        assert_eq!(&alerts[..998], &history[2..]);
+        assert_eq!(&alerts[998..], ["new alert", "new alert"]);
+        reopened.shutdown().expect("shutdown");
     }
 
     #[cfg(unix)]

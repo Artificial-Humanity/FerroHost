@@ -129,11 +129,11 @@ pub fn run() -> Result<(), HostError> {
     let go = read_msg(CONTROL_R, HANDOFF_TIMEOUT)?;
     if !matches!(go, Some(DaemonMsg::Go)) {
         abort_vendor(vendor);
+        reap_pid(vendor);
         let _ = write_msg(&SupervisorMsg::Exec {
             ok: false,
             error: "handshake".into(),
         });
-        reap_pid(vendor);
         return Err(HostError::Protocol("handshake".into()));
     }
     let mut release = unsafe { std::fs::File::from_raw_fd(release_w.into_raw_fd()) };
@@ -141,30 +141,40 @@ pub fn run() -> Result<(), HostError> {
     drop(release);
     if wrote.is_err() {
         abort_vendor(vendor);
+        reap_pid(vendor);
         let _ = write_msg(&SupervisorMsg::Exec {
             ok: false,
             error: "release".into(),
         });
-        reap_pid(vendor);
         return Err(HostError::Protocol("release".into()));
     }
-    let exec_ok = read_exec_result(err_r.as_raw_fd())?;
+    let exec = read_exec_result(err_r.as_raw_fd());
     drop(err_r);
-    if !exec_ok {
-        abort_vendor(vendor);
-        write_msg(&SupervisorMsg::Exec {
-            ok: false,
-            error: "exec".into(),
-        })?;
-        reap_pid(vendor);
-        return Ok(());
-    }
-    write_msg(&SupervisorMsg::Exec {
-        ok: true,
-        error: String::new(),
-    })?;
-    supervise(vendor_pid, ident.start, ident.pgid, hosted_owner)?;
-    Ok(())
+    let acknowledgement = match exec {
+        Ok(false) => {
+            abort_vendor(vendor);
+            reap_pid(vendor);
+            return write_msg(&SupervisorMsg::Exec {
+                ok: false,
+                error: "exec".into(),
+            });
+        }
+        Ok(true) => write_msg(&SupervisorMsg::Exec {
+            ok: true,
+            error: String::new(),
+        }),
+        Err(err) => Err(err),
+    };
+    // After release, a failed handoff may leave a running vendor. Keep the
+    // subreaper alive for the usual bounded cleanup even if control is open.
+    let cleanup = supervise(
+        vendor_pid,
+        ident.start,
+        ident.pgid,
+        hosted_owner,
+        acknowledgement.is_err(),
+    );
+    acknowledgement.and(cleanup)
 }
 
 fn supervise(
@@ -172,6 +182,7 @@ fn supervise(
     vendor_start: u64,
     pgid: u32,
     hosted_owner: bool,
+    failed_handoff: bool,
 ) -> Result<(), HostError> {
     let mut anchor = LeaderAnchor {
         pid: vendor_pid,
@@ -183,7 +194,7 @@ fn supervise(
     let mut reported: BTreeSet<u32> = BTreeSet::new();
     reported.insert(vendor_pid);
     let mut leader_exited_at: Option<Instant> = None;
-    let mut cleanup_started: Option<Instant> = None;
+    let mut cleanup_started = failed_handoff.then(Instant::now);
     let mut control_buf = Vec::new();
     let mut control_eof = false;
     let mut saw_child = true;
@@ -611,7 +622,7 @@ fn read_exec_result(fd: i32) -> Result<bool, HostError> {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Ok(false);
+            return Err(HostError::FrameTimeout);
         }
         let mut pfd = libc::pollfd {
             fd,
@@ -628,7 +639,7 @@ fn read_exec_result(fd: i32) -> Result<bool, HostError> {
             return Err(HostError::Io(io::Error::last_os_error().to_string()));
         }
         if rc == 0 {
-            return Ok(false);
+            return Err(HostError::FrameTimeout);
         }
         let mut byte = [0u8; 1];
         // SAFETY: one-byte read. EOF with no byte means execve closed the CLOEXEC pipe.

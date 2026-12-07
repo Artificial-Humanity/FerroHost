@@ -12,6 +12,16 @@ fn main() {
     let _argv0 = args.next();
     let mode = args.next().unwrap_or_default();
     let rest: Vec<String> = args.collect();
+    #[cfg(target_os = "linux")]
+    if mode == "--session-supervisor"
+        && let Some(path) = _argv0.as_deref().map(std::path::Path::new)
+        && path
+            .file_name()
+            .is_some_and(|name| name == "supervisor-status-relay")
+    {
+        relay_supervisor_status(path.with_file_name("relay.sock"));
+        return;
+    }
     match mode.as_str() {
         #[cfg(unix)]
         "cursor-query" => cursor_query(rest.first().map(std::path::Path::new)),
@@ -887,7 +897,6 @@ fn stuck_supervisor() -> ! {
 // acknowledgement before exiting. The test harness owns the received descriptors.
 #[cfg(unix)]
 fn export_pipe_writers(args: &[String]) {
-    use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     let mut stream = UnixStream::connect(&args[0]).expect("descriptor receiver");
     stream
@@ -899,31 +908,60 @@ fn export_pipe_writers(args: &[String]) {
         "both" => vec![libc::STDOUT_FILENO, libc::STDERR_FILENO],
         _ => panic!("pipe selection"),
     } {
-        let mut byte = [1u8];
-        let mut iov = libc::iovec {
-            iov_base: byte.as_mut_ptr().cast(),
-            iov_len: 1,
-        };
-        // usize storage gives cmsghdr its required alignment.
-        let space = unsafe { libc::CMSG_SPACE(std::mem::size_of_val(&fd) as _) } as usize;
-        let mut control = vec![0usize; space.div_ceil(std::mem::size_of::<usize>())];
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = space as _;
-        unsafe {
-            let header = libc::CMSG_FIRSTHDR(&msg);
-            (*header).cmsg_level = libc::SOL_SOCKET;
-            (*header).cmsg_type = libc::SCM_RIGHTS;
-            (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of_val(&fd) as _) as _;
-            libc::CMSG_DATA(header).cast::<libc::c_int>().write(fd);
-            assert_eq!(libc::sendmsg(stream.as_raw_fd(), &msg, 0), 1, "send writer");
-        }
+        send_fixture_descriptor(&stream, fd);
     }
     let mut ack = [0u8];
     stream.read_exact(&mut ack).expect("receiver ready");
     assert_eq!(ack, [1]);
+}
+
+#[cfg(target_os = "linux")]
+fn relay_supervisor_status(path: std::path::PathBuf) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+    let stream = UnixStream::connect(&path).expect("status relay");
+    // The test observes control EOF without reading from the supervisor's pipe.
+    send_fixture_descriptor(&stream, 3);
+    send_fixture_descriptor(&stream, 4);
+    assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 4) }, 4);
+    drop(stream);
+    fl_host::session_supervisor().expect("session supervisor");
+    let hold = path.with_file_name("hold-supervisor-exit");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while hold.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+fn send_fixture_descriptor(stream: &std::os::unix::net::UnixStream, fd: libc::c_int) {
+    use std::os::fd::AsRawFd;
+    let mut byte = [1u8];
+    let mut iov = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    // usize storage gives cmsghdr its required alignment.
+    let space = unsafe { libc::CMSG_SPACE(std::mem::size_of_val(&fd) as _) } as usize;
+    let mut control = vec![0usize; space.div_ceil(std::mem::size_of::<usize>())];
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = space as _;
+    unsafe {
+        let header = libc::CMSG_FIRSTHDR(&msg);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of_val(&fd) as _) as _;
+        libc::CMSG_DATA(header).cast::<libc::c_int>().write(fd);
+        assert_eq!(
+            libc::sendmsg(stream.as_raw_fd(), &msg, 0),
+            1,
+            "send descriptor"
+        );
+    }
 }
 
 #[cfg(unix)]
