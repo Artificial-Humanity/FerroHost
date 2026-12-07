@@ -919,13 +919,19 @@ fn export_pipe_writers(args: &[String]) {
 fn relay_supervisor_status(path: std::path::PathBuf) {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
-    let stream = UnixStream::connect(path).expect("status relay");
+    use std::time::{Duration, Instant};
+    let stream = UnixStream::connect(&path).expect("status relay");
     // The test observes control EOF without reading from the supervisor's pipe.
     send_fixture_descriptor(&stream, 3);
     send_fixture_descriptor(&stream, 4);
     assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 4) }, 4);
     drop(stream);
     fl_host::session_supervisor().expect("session supervisor");
+    let hold = path.with_file_name("hold-supervisor-exit");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while hold.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[cfg(unix)]

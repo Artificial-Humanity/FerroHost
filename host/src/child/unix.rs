@@ -219,9 +219,20 @@ pub fn spawn_supervised(
         }),
         Err(err) => {
             drop(control);
+            let released = handoff.release.is_some();
             match cleanup_failed_handoff(&mut child, status, handoff) {
                 Ok(()) => Err(err),
-                Err(refusal) => Err(HostError::from(refusal)),
+                Err(refusal) => {
+                    if released && matches!(child.try_wait(), Ok(None)) {
+                        // The retained registry row bounds these waiters through
+                        // the session limit. A late exit alone cannot retire it.
+                        // Keep reaping independent of bounded Host shutdown.
+                        let _ = std::thread::Builder::new().spawn(move || {
+                            let _ = child.wait();
+                        });
+                    }
+                    Err(HostError::from(refusal))
+                }
             }
         }
     }

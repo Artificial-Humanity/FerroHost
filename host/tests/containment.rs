@@ -1585,11 +1585,18 @@ fn post_go_cleanup_report_without_exec_retires_survivor_record() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn post_go_supervisor_is_reaped_after_host_shutdown() {
+    delayed_supervisor_status(StatusRelay::LateExit);
+}
+
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 enum StatusRelay {
     LateAck,
     LostCleanup,
     CleanupFirst,
+    LateExit,
 }
 
 #[cfg(target_os = "linux")]
@@ -1600,12 +1607,16 @@ fn delayed_supervisor_status(relay: StatusRelay) {
     let (dir, endpoint) = harness();
     let supervisor_bin = dir.path().join("supervisor-status-relay");
     std::os::unix::fs::symlink(child_bin(), &supervisor_bin).expect("relay executable");
+    let hold = dir.path().join("hold-supervisor-exit");
+    if matches!(relay, StatusRelay::LateExit) {
+        std::fs::write(&hold, b"hold").expect("hold supervisor exit");
+    }
     let listener = UnixListener::bind(dir.path().join("relay.sock")).expect("relay socket");
     listener.set_nonblocking(true).expect("bounded accept");
     let mut opts = base_opts(&endpoint);
     opts.supervisor_bin = supervisor_bin;
     let host = Host::open(opts).expect("open");
-    std::thread::scope(|scope| {
+    let late_supervisor = std::thread::scope(|scope| {
         let spawn = scope.spawn(|| host.spawn(&spec("late-ack", &["detach"])));
         let deadline = Instant::now() + Duration::from_secs(4);
         let (stream, _) = loop {
@@ -1628,6 +1639,9 @@ fn delayed_supervisor_status(relay: StatusRelay) {
         let pid = |field| u32::try_from(identity[field].as_u64().expect("fixture PID")).unwrap();
         let vendor_pid = pid("vendor_pid");
         let supervisor_pid = pid("supervisor_pid");
+        let supervisor_start = identity["supervisor_start"]
+            .as_u64()
+            .expect("supervisor start");
         let supervisor = PinFixture::new(supervisor_pid);
         let _vendor = PinFixture::new(vendor_pid);
         assert_eq!(identity["op"], "identity");
@@ -1675,7 +1689,7 @@ fn delayed_supervisor_status(relay: StatusRelay) {
         while let Some((line, report)) = relay_message(&mut stream) {
             if report["op"] == "cleanup" {
                 cleaned = report["complete"] == true;
-                if !matches!(relay, StatusRelay::LostCleanup) {
+                if !matches!(relay, StatusRelay::LostCleanup | StatusRelay::LateExit) {
                     status.write_all(line.as_bytes()).expect("relay cleanup");
                 }
                 break;
@@ -1701,7 +1715,7 @@ fn delayed_supervisor_status(relay: StatusRelay) {
                 assert!(matches!(error, fl_host_proto::HostError::FrameTimeout));
                 assert!(!retained, "confirmed cleanup must retire the row");
             }
-            StatusRelay::LostCleanup => {
+            StatusRelay::LostCleanup | StatusRelay::LateExit => {
                 assert_eq!(refusal(&error), Some(ContainmentRefusal::CleanupUnresolved));
                 assert!(retained, "unconfirmed cleanup must retain the row");
             }
@@ -1710,7 +1724,34 @@ fn delayed_supervisor_status(relay: StatusRelay) {
                 assert!(!retained, "first-frame cleanup must retire the row");
             }
         }
+        matches!(relay, StatusRelay::LateExit).then_some((
+            supervisor_pid,
+            supervisor_start,
+            supervisor,
+        ))
     });
+    if let Some((pid, start, _supervisor)) = late_supervisor {
+        host.shutdown().expect("bounded shutdown");
+        assert!(
+            executing(pid, start),
+            "shutdown waited for unresolved supervisor"
+        );
+        std::fs::remove_file(hold).expect("release supervisor exit");
+        let reaped = wait_gone(pid, start, Duration::from_secs(2));
+        if !reaped {
+            // This is a direct child of the fixture process. Collect the red
+            // control's zombie without making a passing test depend on this wait.
+            let _ = unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) };
+        }
+        assert!(reaped, "late supervisor exit was not reaped");
+        assert!(
+            read_registry(&endpoint)
+                .unwrap()
+                .sessions
+                .iter()
+                .any(|row| { row.session == "late-ack" && row.supervisor_pid == pid })
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
