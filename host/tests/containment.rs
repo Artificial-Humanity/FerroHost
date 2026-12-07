@@ -1566,6 +1566,165 @@ fn supervisor_cleans_vendor_when_exec_ack_has_no_reader() {
     drop((control, vendor, supervisor));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn post_go_late_exec_ack_waits_for_owned_cleanup() {
+    delayed_supervisor_status(StatusRelay::LateAck);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn post_go_lost_cleanup_report_keeps_survivor_record() {
+    delayed_supervisor_status(StatusRelay::LostCleanup);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn post_go_cleanup_report_without_exec_retires_survivor_record() {
+    delayed_supervisor_status(StatusRelay::CleanupFirst);
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum StatusRelay {
+    LateAck,
+    LostCleanup,
+    CleanupFirst,
+}
+
+#[cfg(target_os = "linux")]
+fn delayed_supervisor_status(relay: StatusRelay) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixListener;
+
+    let (dir, endpoint) = harness();
+    let supervisor_bin = dir.path().join("supervisor-status-relay");
+    std::os::unix::fs::symlink(child_bin(), &supervisor_bin).expect("relay executable");
+    let listener = UnixListener::bind(dir.path().join("relay.sock")).expect("relay socket");
+    listener.set_nonblocking(true).expect("bounded accept");
+    let mut opts = base_opts(&endpoint);
+    opts.supervisor_bin = supervisor_bin;
+    let host = Host::open(opts).expect("open");
+    std::thread::scope(|scope| {
+        let spawn = scope.spawn(|| host.spawn(&spec("late-ack", &["detach"])));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let (stream, _) = loop {
+            match listener.accept() {
+                Ok(pair) => break pair,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "relay connection");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => panic!("relay accept: {err}"),
+            }
+        };
+        stream
+            .set_read_timeout(Some(CLEANUP_DEADLINE + Duration::from_secs(1)))
+            .expect("relay read deadline");
+        let control = receive_fixture_descriptor(&stream);
+        let mut status = std::fs::File::from(receive_fixture_descriptor(&stream));
+        let mut stream = BufReader::new(stream);
+        let (identity_line, identity) = relay_message(&mut stream).expect("identity");
+        let pid = |field| u32::try_from(identity[field].as_u64().expect("fixture PID")).unwrap();
+        let vendor_pid = pid("vendor_pid");
+        let supervisor_pid = pid("supervisor_pid");
+        let supervisor = PinFixture::new(supervisor_pid);
+        let _vendor = PinFixture::new(vendor_pid);
+        assert_eq!(identity["op"], "identity");
+        status
+            .write_all(identity_line.as_bytes())
+            .expect("identity");
+        let (ack_line, ack) = relay_message(&mut stream).expect("ack");
+        assert_eq!(ack["op"], "exec");
+        assert_eq!(ack["ok"], true);
+        let detached = loop {
+            if let Some(child) = task_children(vendor_pid)
+                .into_iter()
+                .find_map(|pid| process_identity(pid).ok().filter(|child| child.pgid == pid))
+            {
+                break child;
+            }
+            assert!(Instant::now() < deadline, "detached fixture child");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let _detached = PinFixture::new(detached.pid);
+        assert!(executing(detached.pid, detached.start));
+        assert!(
+            read_registry(&endpoint)
+                .unwrap()
+                .sessions
+                .iter()
+                .any(|row| { row.session == "late-ack" && row.supervisor_pid == supervisor_pid })
+        );
+
+        if matches!(relay, StatusRelay::CleanupFirst) {
+            supervisor.signal(libc::SIGTERM);
+        } else {
+            // Hold the genuine success ACK until Host has closed admission and
+            // requested cleanup. The supervisor can still report its actual result.
+            let mut pfd = libc::pollfd {
+                fd: control.as_raw_fd(),
+                events: 0,
+                revents: 0,
+            };
+            assert_eq!(unsafe { libc::poll(&mut pfd, 1, 6000) }, 1, "control EOF");
+            assert_ne!(pfd.revents & libc::POLLHUP, 0, "control writer remains");
+            let _ = status.write_all(ack_line.as_bytes());
+        }
+        let mut cleaned = false;
+        while let Some((line, report)) = relay_message(&mut stream) {
+            if report["op"] == "cleanup" {
+                cleaned = report["complete"] == true;
+                if !matches!(relay, StatusRelay::LostCleanup) {
+                    status.write_all(line.as_bytes()).expect("relay cleanup");
+                }
+                break;
+            }
+            if !matches!(relay, StatusRelay::CleanupFirst) {
+                let _ = status.write_all(line.as_bytes());
+            }
+        }
+        drop(status);
+        let error = spawn.join().unwrap().expect_err("expired admission");
+        assert!(
+            !executing(detached.pid, detached.start),
+            "detached child survived"
+        );
+        assert!(cleaned, "no supervisor cleanup proof");
+        let retained = read_registry(&endpoint)
+            .unwrap()
+            .sessions
+            .iter()
+            .any(|row| row.session == "late-ack");
+        match relay {
+            StatusRelay::LateAck => {
+                assert!(matches!(error, fl_host_proto::HostError::FrameTimeout));
+                assert!(!retained, "confirmed cleanup must retire the row");
+            }
+            StatusRelay::LostCleanup => {
+                assert_eq!(refusal(&error), Some(ContainmentRefusal::CleanupUnresolved));
+                assert!(retained, "unconfirmed cleanup must retain the row");
+            }
+            StatusRelay::CleanupFirst => {
+                assert!(matches!(error, fl_host_proto::HostError::Protocol(_)));
+                assert!(!retained, "first-frame cleanup must retire the row");
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn relay_message(
+    stream: &mut BufReader<std::os::unix::net::UnixStream>,
+) -> Option<(String, serde_json::Value)> {
+    let mut line = String::new();
+    if stream.read_line(&mut line).expect("read supervisor frame") == 0 {
+        return None;
+    }
+    let value = serde_json::from_str(&line).expect("supervisor frame");
+    Some((line, value))
+}
+
 #[cfg(unix)]
 fn plant_temp(dir: &Path, record: &SurvivorRecord) {
     let body = serde_json::json!({
@@ -2304,17 +2463,20 @@ impl PinFixture {
         assert!(fd >= 0, "pin fixture");
         Self(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
     }
-    fn kill(&self) {
+    fn signal(&self, signal: libc::c_int) {
         use std::os::fd::AsRawFd;
         unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
                 self.0.as_raw_fd(),
-                libc::SIGKILL,
+                signal,
                 std::ptr::null::<libc::siginfo_t>(),
                 0,
             );
         }
+    }
+    fn kill(&self) {
+        self.signal(libc::SIGKILL);
     }
 }
 #[cfg(target_os = "linux")]
@@ -2329,7 +2491,7 @@ impl Drop for PinFixture {
 // and reaps a stuck shutdown, so a regression cannot hang the test suite.
 #[cfg(target_os = "linux")]
 fn retained_epoch_shutdown(selection: &str) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixListener;
 
     let (dir, endpoint) = harness();
@@ -2361,31 +2523,7 @@ fn retained_epoch_shutdown(selection: &str) {
         .expect("receive deadline");
     let mut writers = Vec::new();
     for _ in 0..if selection == "both" { 2 } else { 1 } {
-        let mut byte = [0u8];
-        let mut iov = libc::iovec {
-            iov_base: byte.as_mut_ptr().cast(),
-            iov_len: 1,
-        };
-        let space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as _) } as usize;
-        let mut control = vec![0usize; space.div_ceil(std::mem::size_of::<usize>())];
-        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
-        msg.msg_iov = &mut iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = space as _;
-        unsafe {
-            assert_eq!(
-                libc::recvmsg(stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC),
-                1,
-                "receive writer"
-            );
-            let header = libc::CMSG_FIRSTHDR(&msg);
-            assert!(!header.is_null(), "writer descriptor");
-            assert_eq!((*header).cmsg_level, libc::SOL_SOCKET);
-            assert_eq!((*header).cmsg_type, libc::SCM_RIGHTS);
-            let fd = libc::CMSG_DATA(header).cast::<libc::c_int>().read();
-            writers.push(OwnedFd::from_raw_fd(fd));
-        }
+        writers.push(receive_fixture_descriptor(&stream));
     }
     // Sender cannot exit until every external writer is safely owned here.
     stream.write_all(&[1]).expect("acknowledge writers");
@@ -2416,6 +2554,36 @@ fn retained_epoch_shutdown(selection: &str) {
     // Keep descriptors live until bounded shutdown has demonstrably finished.
     for writer in &writers {
         assert!(unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFD) } >= 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn receive_fixture_descriptor(stream: &std::os::unix::net::UnixStream) -> std::os::fd::OwnedFd {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let mut byte = [0u8];
+    let mut iov = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    let space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as _) } as usize;
+    let mut control = vec![0usize; space.div_ceil(std::mem::size_of::<usize>())];
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = space as _;
+    unsafe {
+        assert_eq!(
+            libc::recvmsg(stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC),
+            1,
+            "receive descriptor"
+        );
+        let header = libc::CMSG_FIRSTHDR(&msg);
+        assert!(!header.is_null(), "fixture descriptor");
+        assert_eq!((*header).cmsg_level, libc::SOL_SOCKET);
+        assert_eq!((*header).cmsg_type, libc::SCM_RIGHTS);
+        let fd = libc::CMSG_DATA(header).cast::<libc::c_int>().read();
+        OwnedFd::from_raw_fd(fd)
     }
 }
 

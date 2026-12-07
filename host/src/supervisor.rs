@@ -129,11 +129,11 @@ pub fn run() -> Result<(), HostError> {
     let go = read_msg(CONTROL_R, HANDOFF_TIMEOUT)?;
     if !matches!(go, Some(DaemonMsg::Go)) {
         abort_vendor(vendor);
+        reap_pid(vendor);
         let _ = write_msg(&SupervisorMsg::Exec {
             ok: false,
             error: "handshake".into(),
         });
-        reap_pid(vendor);
         return Err(HostError::Protocol("handshake".into()));
     }
     let mut release = unsafe { std::fs::File::from_raw_fd(release_w.into_raw_fd()) };
@@ -141,11 +141,11 @@ pub fn run() -> Result<(), HostError> {
     drop(release);
     if wrote.is_err() {
         abort_vendor(vendor);
+        reap_pid(vendor);
         let _ = write_msg(&SupervisorMsg::Exec {
             ok: false,
             error: "release".into(),
         });
-        reap_pid(vendor);
         return Err(HostError::Protocol("release".into()));
     }
     let exec = read_exec_result(err_r.as_raw_fd());

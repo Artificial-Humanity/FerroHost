@@ -802,7 +802,7 @@ impl Host {
         let supervised = match supervised {
             Ok(spawned) => spawned,
             Err(err) => {
-                // Pidfd abort could not prove both processes. Keep the durable record.
+                // Keep the durable record when the failed handoff lacks cleanup proof.
                 if refusal(&err) != Some(ContainmentRefusal::CleanupUnresolved) {
                     Self::retire_epoch_keep(this, spec.session.as_str(), epoch);
                 }
