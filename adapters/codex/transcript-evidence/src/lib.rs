@@ -2,6 +2,13 @@
 
 use serde_json::Value;
 
+mod task;
+
+pub use task::{
+    AnswerPhase, ReportedAnswer, TaskMessage, TaskOutcome, TaskRecord, TaskTrigger,
+    rollout_session_id, task_record,
+};
+
 const RESPONSE_ITEM: &str = "response_item";
 const MESSAGE: &str = "message";
 
