@@ -211,35 +211,39 @@ fn extract_codex_server_version(init_result: &Value) -> Option<&str> {
         .filter(|version| !version.is_empty())
 }
 
-fn parse_queue_list_result(result: &Value, now_ms: u64, version: &str) -> CodexQueueInspection {
+fn queue_page(result: &Value) -> Result<(&[Value], bool), &'static str> {
     let Some(data) = result.get("data").and_then(Value::as_array) else {
-        return CodexQueueInspection::unknown(
+        return Err(
             "Codex app-server sent a malformed `thread/queue/list` response: missing `data` array",
-            Some(version.to_owned()),
         );
     };
     if !data.iter().all(Value::is_object) {
-        return CodexQueueInspection::unknown(
+        return Err(
             "Codex app-server sent a malformed `thread/queue/list` response: non-object queue item",
-            Some(version.to_owned()),
         );
     }
     let has_more = match result.get("nextCursor") {
         None | Some(Value::Null) => false,
         Some(Value::String(_)) => true,
         Some(_) => {
-            return CodexQueueInspection::unknown(
+            return Err(
                 "Codex app-server sent a malformed `thread/queue/list` response: invalid `nextCursor`",
-                Some(version.to_owned()),
             );
         }
     };
     if data.is_empty() && has_more {
-        return CodexQueueInspection::unknown(
+        return Err(
             "Codex app-server sent a malformed `thread/queue/list` response: empty page with `nextCursor`",
-            Some(version.to_owned()),
         );
     }
+    Ok((data, has_more))
+}
+
+fn parse_queue_list_result(result: &Value, now_ms: u64, version: &str) -> CodexQueueInspection {
+    let (data, has_more) = match queue_page(result) {
+        Ok(page) => page,
+        Err(error) => return CodexQueueInspection::unknown(error, Some(version.to_owned())),
+    };
     // `thread/queue/reorder` can place newer or non-UUIDv7 entries at `data[0]`; scan the whole
     // page and use the minimum plausible RFC 9562 UUIDv7 timestamp as the oldest queued age.
     let max_plausible_ms = now_ms.saturating_add(5_000);
@@ -256,6 +260,17 @@ fn parse_queue_list_result(result: &Value, now_ms: u64, version: &str) -> CodexQ
         estimated_oldest_age_secs,
         verified_codex_version: version.to_owned(),
     }
+}
+
+fn queue_init_params() -> Value {
+    json!({
+        "clientInfo": {"name": "ferroloop", "version": "0.1.0"},
+        "capabilities": {
+            "experimentalApi": true,
+            "requestAttestation": false,
+            "optOutNotificationMethods": null,
+        },
+    })
 }
 
 /// Inspect `thread/queue/list` for one or more `thread_ids` sharing `sock` using a single
@@ -366,14 +381,7 @@ pub fn inspect_thread_queues(
     if let Err(err) = conn.send_json(&json!({
         "id": 1,
         "method": "initialize",
-        "params": {
-            "clientInfo": { "name": "ferroloop", "version": "0.1.0" },
-            "capabilities": {
-                "experimentalApi": true,
-                "requestAttestation": false,
-                "optOutNotificationMethods": null,
-            },
-        },
+        "params": queue_init_params(),
     })) {
         fill_remaining(&mut results, &valid_indices, &err, None);
         return finalize(results);
@@ -467,6 +475,94 @@ pub fn inspect_thread_queues(
 
     let _ = conn.send(OP_CLOSE, &1000u16.to_be_bytes());
     finalize(results)
+}
+
+/// What a bounded occupancy probe established for the specified native thread and rollout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexExactQueueIdle {
+    IdleEmpty,
+    Occupied,
+    Unsupported,
+    Unavailable,
+}
+
+/// Read the exact thread on both sides of a queue inspection, on one connection.
+/// An idle thread alone does not exclude pending queue work. An empty queue alone
+/// does not exclude an active turn. Neither observation identifies a delivered item.
+pub fn inspect_exact_queue_idle(
+    sock: &Path,
+    thread_id: &str,
+    rollout_path: &Path,
+    timeout: Duration,
+    check_socket: impl FnOnce(&Path) -> io::Result<()>,
+) -> CodexExactQueueIdle {
+    use CodexExactQueueIdle::{IdleEmpty, Occupied, Unavailable, Unsupported};
+
+    let Some(path) = rollout_path.to_str().filter(|_| rollout_path.is_absolute()) else {
+        return Unavailable;
+    };
+    if thread_id.trim().is_empty() || thread_id.len() > MAX_STEER_INPUT {
+        return Unavailable;
+    }
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return Unavailable;
+    };
+    let Ok(stream) = connect_for_steering(sock, deadline, check_socket) else {
+        return Unavailable;
+    };
+    let mut conn = Conn {
+        stream,
+        rbuf: Vec::new(),
+        rng: SystemRandom::new(),
+        deadline,
+    };
+    if conn.handshake().is_err() {
+        return Unavailable;
+    }
+
+    let result = (|| {
+        let init = conn.exact_queue_rpc(1, "initialize", queue_init_params())?;
+        let version = extract_codex_server_version(&init)
+            .and_then(|version| Version::parse(version).ok())
+            .ok_or(Unavailable)?;
+        let minimum =
+            Version::parse(MIN_CODEX_QUEUE_RPC_VERSION).expect("valid minimum Codex SemVer");
+        conn.send_json(&json!({"method": "initialized", "params": {}}))
+            .map_err(|_| Unavailable)?;
+        let read_idle = |id, conn: &mut Conn| {
+            let result = conn.exact_queue_rpc(
+                id,
+                "thread/read",
+                json!({"threadId": thread_id, "includeTurns": false}),
+            )?;
+            let thread = &result["thread"];
+            if thread["id"].as_str() != Some(thread_id) || thread["path"].as_str() != Some(path) {
+                return Err(Unavailable);
+            }
+            match thread["status"]["type"].as_str() {
+                Some("active") => Err(Occupied),
+                Some("idle") if thread["canAcceptDirectInput"].as_bool() == Some(true) => Ok(()),
+                _ => Err(Unavailable),
+            }
+        };
+        read_idle(2, &mut conn)?;
+        if version.cmp_precedence(&minimum).is_lt() {
+            return Err(Unsupported);
+        }
+        let queue = conn.exact_queue_rpc(
+            3,
+            "thread/queue/list",
+            json!({"threadId": thread_id, "limit": 1}),
+        )?;
+        let (data, _) = queue_page(&queue).map_err(|_| Unavailable)?;
+        if !data.is_empty() {
+            return Err(Occupied);
+        }
+        read_idle(4, &mut conn)?;
+        Ok(IdleEmpty)
+    })();
+    let _ = conn.send(OP_CLOSE, &1000u16.to_be_bytes());
+    result.unwrap_or_else(|outcome| outcome)
 }
 
 /// An app-server acknowledgment that an existing turn accepted steering input.
@@ -1140,6 +1236,43 @@ impl Conn {
         id: i64,
         method: &str,
     ) -> Result<Result<Value, String>, String> {
+        self.await_strict_rpc_reply(id, method).map(|result| {
+            result.map_err(|error| {
+                format!(
+                    "Codex app-server rejected `{method}`: {}",
+                    describe_rpc_error(&error)
+                )
+            })
+        })
+    }
+
+    fn exact_queue_rpc(
+        &mut self,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, CodexExactQueueIdle> {
+        use CodexExactQueueIdle::{Unavailable, Unsupported};
+        self.send_json(&json!({"id": id, "method": method, "params": params}))
+            .map_err(|_| Unavailable)?;
+        match self.await_strict_rpc_reply(id, method) {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(error))
+                if method == "thread/queue/list"
+                    && error["code"].as_i64() == Some(-32601)
+                    && error["message"].is_string() =>
+            {
+                Err(Unsupported)
+            }
+            _ => Err(Unavailable),
+        }
+    }
+
+    fn await_strict_rpc_reply(
+        &mut self,
+        id: i64,
+        method: &str,
+    ) -> Result<Result<Value, Value>, String> {
         loop {
             let text = self.recv_text()?;
             let malformed = || format!("Codex app-server sent a malformed response to `{method}`");
@@ -1165,10 +1298,7 @@ impl Conn {
                 message.get("error").filter(|error| !error.is_null()),
                 message.get("result"),
             ) {
-                (Some(error), None) => Ok(Err(format!(
-                    "Codex app-server rejected `{method}`: {}",
-                    describe_rpc_error(error)
-                ))),
+                (Some(error), None) => Ok(Err(error.clone())),
                 (None, Some(result)) if result.is_object() => Ok(Ok(result.clone())),
                 _ => Err(malformed()),
             };

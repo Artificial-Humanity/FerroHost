@@ -1186,6 +1186,236 @@ fn queue_init_reply(id: i64, version: &str) -> String {
     .to_string()
 }
 
+const EXACT_THREAD: &str = "exact-codex-thread";
+const EXACT_ROLLOUT: &str = "/isolated/codex/sessions/exact-rollout.jsonl";
+
+fn exact_thread_reply(id: &str, path: &str, status: &str, can_accept_input: bool) -> Value {
+    json!({"result": {"thread": {
+        "id": id,
+        "path": path,
+        "status": {"type": status},
+        "canAcceptDirectInput": can_accept_input,
+    }}})
+}
+
+fn exact_queue_idle_probe(version: &str, replies: Vec<Value>) -> CodexExactQueueIdle {
+    let dir = TempDir::new().unwrap();
+    let version = version.to_owned();
+    let (sock, server) = spawn(dir.path(), move |c| {
+        c.handshake();
+        let init = c.expect_json();
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(init["params"]["capabilities"]["experimentalApi"], true);
+        c.send_text(&queue_init_reply(1, &version));
+        assert_eq!(
+            c.expect_json(),
+            json!({"method": "initialized", "params": {}})
+        );
+
+        let read_params = json!({"threadId": EXACT_THREAD, "includeTurns": false});
+        let list_params = json!({"threadId": EXACT_THREAD, "limit": 1});
+        let requests = [
+            (2, "thread/read", read_params.clone()),
+            (3, "thread/queue/list", list_params),
+            (4, "thread/read", read_params),
+        ];
+        let expected = replies.len();
+        for ((id, method, params), mut reply) in requests.into_iter().zip(replies) {
+            assert_eq!(
+                c.expect_json(),
+                json!({"id": id, "method": method, "params": params})
+            );
+            reply["id"] = id.into();
+            c.send_text(&reply.to_string());
+        }
+        c.drain_until_eof();
+        assert_eq!(methods(&c.log).len(), expected + 2);
+    });
+    let outcome = inspect_exact_queue_idle(
+        &sock,
+        EXACT_THREAD,
+        Path::new(EXACT_ROLLOUT),
+        SHORT,
+        allow_socket,
+    );
+    server.join().unwrap();
+    outcome
+}
+
+#[test]
+fn exact_queue_idle_checks_the_exact_thread_on_both_sides_of_the_empty_page() {
+    let idle = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "idle", true);
+    for empty in [json!({"data": []}), json!({"data": [], "nextCursor": null})] {
+        assert_eq!(
+            exact_queue_idle_probe(
+                MIN_CODEX_QUEUE_RPC_VERSION,
+                vec![idle.clone(), json!({"result": empty}), idle.clone()],
+            ),
+            CodexExactQueueIdle::IdleEmpty,
+        );
+    }
+}
+
+#[test]
+fn exact_queue_idle_vetoes_occupied_queue_or_active_turn() {
+    let idle = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "idle", true);
+    let active = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "active", false);
+    let empty = json!({"result": {"data": []}});
+    let occupied = json!({"result": {"data": [{"id": "queued-item"}], "nextCursor": "cursor"}});
+    for replies in [
+        vec![active.clone()],
+        vec![idle.clone(), occupied],
+        vec![idle, empty, active],
+    ] {
+        assert_eq!(
+            exact_queue_idle_probe(MIN_CODEX_QUEUE_RPC_VERSION, replies),
+            CodexExactQueueIdle::Occupied,
+        );
+    }
+}
+
+#[test]
+fn exact_queue_idle_rejects_wrong_source_and_unreliable_evidence() {
+    let idle = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "idle", true);
+    let empty = json!({"result": {"data": []}});
+    let wrong_path = exact_thread_reply(EXACT_THREAD, "/isolated/another.jsonl", "idle", true);
+    for replies in [
+        vec![exact_thread_reply(
+            "wrong-thread",
+            EXACT_ROLLOUT,
+            "active",
+            true,
+        )],
+        vec![wrong_path.clone()],
+        vec![exact_thread_reply(
+            EXACT_THREAD,
+            EXACT_ROLLOUT,
+            "idle",
+            false,
+        )],
+        vec![exact_thread_reply(
+            EXACT_THREAD,
+            EXACT_ROLLOUT,
+            "notLoaded",
+            false,
+        )],
+        vec![idle.clone(), empty, wrong_path],
+        vec![
+            idle.clone(),
+            json!({"result": {"data": [], "nextCursor": "cursor"}}),
+        ],
+        vec![
+            idle.clone(),
+            json!({"result": {"data": [{"id": "item"}], "nextCursor": 1}}),
+        ],
+        vec![
+            idle,
+            json!({"error": {"code": -32603, "message": "internal failure"}}),
+        ],
+    ] {
+        assert_eq!(
+            exact_queue_idle_probe(MIN_CODEX_QUEUE_RPC_VERSION, replies),
+            CodexExactQueueIdle::Unavailable,
+        );
+    }
+}
+
+#[test]
+fn exact_queue_idle_distinguishes_old_servers_and_missing_methods() {
+    let idle = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "idle", true);
+    let active = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "active", true);
+    assert_eq!(
+        exact_queue_idle_probe("0.166.0", vec![idle.clone()]),
+        CodexExactQueueIdle::Unsupported,
+    );
+    assert_eq!(
+        exact_queue_idle_probe("0.166.0", vec![active]),
+        CodexExactQueueIdle::Occupied,
+    );
+    let unsupported = json!({"error": {"code": -32601, "message": "method not found"}});
+    assert_eq!(
+        exact_queue_idle_probe(MIN_CODEX_QUEUE_RPC_VERSION, vec![idle, unsupported]),
+        CodexExactQueueIdle::Unsupported,
+    );
+}
+
+#[test]
+fn exact_queue_idle_requires_both_native_thread_reads() {
+    let idle = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "idle", true);
+    let empty = json!({"result": {"data": []}});
+    let unsupported = json!({"error": {"code": -32601, "message": "method not found"}});
+    for replies in [vec![unsupported.clone()], vec![idle, empty, unsupported]] {
+        assert_eq!(
+            exact_queue_idle_probe(MIN_CODEX_QUEUE_RPC_VERSION, replies),
+            CodexExactQueueIdle::Unavailable,
+        );
+    }
+}
+
+#[test]
+fn exact_queue_idle_keeps_one_deadline_and_applies_socket_admission() {
+    let dir = TempDir::new().unwrap();
+    let (sock, server) = spawn(dir.path(), |c| {
+        c.handshake();
+        c.expect_json();
+        c.send_text(&verified_init_reply(1));
+        c.expect_json();
+        c.expect_json();
+        c.send_text(
+            &json!({"id": 2, "result": exact_thread_reply(
+                EXACT_THREAD, EXACT_ROLLOUT, "idle", true
+            )["result"]})
+            .to_string(),
+        );
+        c.expect_json();
+        c.send_text(&json!({"id": 3, "result": {"data": []}}).to_string());
+        c.expect_json();
+        c.drain_until_eof(); // Stall on the final thread/read.
+    });
+    let rollout = Path::new(EXACT_ROLLOUT);
+    let start = Instant::now();
+    assert_eq!(
+        inspect_exact_queue_idle(
+            &sock,
+            EXACT_THREAD,
+            rollout,
+            QUEUE_PROBE_BUDGET,
+            allow_socket
+        ),
+        CodexExactQueueIdle::Unavailable,
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "elapsed {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        methods(&server.join().unwrap()),
+        [
+            "initialize",
+            "initialized",
+            "thread/read",
+            "thread/queue/list",
+            "thread/read"
+        ],
+    );
+
+    let sock = dir.path().join("refused.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        inspect_exact_queue_idle(&sock, EXACT_THREAD, rollout, SHORT, |path| {
+            assert_eq!(path, sock);
+            Err(io::ErrorKind::PermissionDenied.into())
+        }),
+        CodexExactQueueIdle::Unavailable,
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
 #[test]
 fn uuid_v7_parser_enforces_rfc9562_and_age_estimation_bounds() {
     let now_ms: u64 = 1_762_000_050_500;
