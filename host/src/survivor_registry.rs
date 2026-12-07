@@ -89,6 +89,14 @@ impl Registry {
             .checked_add(1)
             .ok_or(ContainmentRefusal::EpochExhausted)
     }
+
+    pub(crate) fn record_alert(&mut self, text: &str) {
+        self.alerts.push(text.to_owned());
+        let excess = self.alerts.len().saturating_sub(MAX_ALERTS);
+        if excess != 0 {
+            drop(self.alerts.drain(..excess));
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +162,6 @@ pub fn write_registry_fixture(
         sessions: sessions.to_vec(),
         alerts: Vec::new(),
     };
-    validate_registry(&registry).map_err(HostError::from)?;
     publish(&registry_path(endpoint)?, &registry, None)
 }
 
@@ -215,6 +222,7 @@ pub fn publish(
     if matches!(crash, Some(CrashPoint::BeforePublish)) {
         die_for_crash();
     }
+    validate_registry(registry)?;
     let disk = Disk {
         magic: MAGIC,
         epoch_high_water: registry.high_water,
@@ -1468,6 +1476,27 @@ impl OwnedSid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_rejects_excess_alerts_without_replacing_the_registry() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let path = dir.path().join("registry.json");
+        let mut registry = Registry::empty();
+        registry.alerts = (0..MAX_ALERTS).map(|n| format!("alert {n}")).collect();
+        publish(&path, &registry, None).expect("publish at the limit");
+        let original = registry.clone();
+
+        registry.alerts.push("one too many".into());
+        assert_eq!(
+            publish(&path, &registry, None),
+            Err(ContainmentRefusal::CorruptRegistry.into())
+        );
+        assert_eq!(load_path(&path).expect("original registry"), original);
+    }
 
     #[test]
     fn registry_temp_names_survive_pid_reuse() {

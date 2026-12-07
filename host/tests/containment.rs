@@ -1460,6 +1460,112 @@ fn spawn_record_publication_survives_crash() {
     assert!(canary.alive());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn supervisor_cleans_vendor_when_exec_ack_has_no_reader() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut control, supervisor_control) = UnixStream::pair().expect("control");
+    let (status, supervisor_status) = UnixStream::pair().expect("status");
+    status
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("status timeout");
+    let null = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")
+        .expect("stdio");
+    let fds = [
+        supervisor_control.as_raw_fd(),
+        supervisor_status.as_raw_fd(),
+        null.as_raw_fd(),
+    ]
+    .map(|fd| {
+        let fd = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 8) };
+        assert!(fd >= 8);
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    });
+    drop((supervisor_control, supervisor_status, null));
+    let mut command = Command::new(host_bin());
+    command
+        .arg("--session-supervisor")
+        .env_clear()
+        .stderr(Stdio::null());
+    // Map only the disposable fixture sockets and stdio into the supervisor.
+    unsafe {
+        command.pre_exec(move || {
+            let [control, status, stdio] = fds.each_ref().map(AsRawFd::as_raw_fd);
+            for (from, to) in [
+                (control, 3),
+                (status, 4),
+                (stdio, 5),
+                (stdio, 6),
+                (stdio, 7),
+            ] {
+                if libc::dup2(from, to) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().expect("supervisor");
+    drop(command);
+    let supervisor = PinFixture::new(child.id());
+    let spawn = serde_json::json!({
+        "op": "spawn",
+        "argv": [child_bin(), "survive-eof"],
+        "cwd": dir.path().as_os_str().as_bytes(),
+        "env": [],
+        "session": "ack-closed",
+        "epoch": 1,
+    });
+    writeln!(control, "{spawn}").expect("spawn envelope");
+    let mut status = BufReader::new(status);
+    let mut line = String::new();
+    status.read_line(&mut line).expect("identity");
+    let identity: serde_json::Value = serde_json::from_str(&line).expect("identity JSON");
+    assert_eq!(identity["op"], "identity");
+    let pid = u32::try_from(identity["vendor_pid"].as_u64().expect("vendor pid")).unwrap();
+    let start = identity["vendor_start"].as_u64().expect("vendor start");
+    let vendor = PinFixture::new(pid);
+    assert!(executing(pid, start));
+
+    // Shut down the peer for every descriptor copy, including any briefly
+    // inherited by a concurrent fork before close-on-exec takes effect.
+    status
+        .get_ref()
+        .shutdown(std::net::Shutdown::Both)
+        .expect("close acknowledgement reader");
+    drop(status);
+    writeln!(control, "{{\"op\":\"go\"}}").expect("release vendor");
+    // Keep control open so only losing the acknowledgement can request cleanup.
+    let deadline = Instant::now() + CLEANUP_DEADLINE + Duration::from_secs(1);
+    loop {
+        if let Some(result) = child.try_wait().expect("supervisor status") {
+            assert!(
+                !result.success(),
+                "lost acknowledgement still reports an error"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "supervisor did not finish cleanup"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !executing(pid, start),
+        "supervisor left the fixture vendor running"
+    );
+    drop((control, vendor, supervisor));
+}
+
 #[cfg(unix)]
 fn plant_temp(dir: &Path, record: &SurvivorRecord) {
     let body = serde_json::json!({
