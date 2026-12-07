@@ -1258,7 +1258,7 @@ impl Conn {
         match self.await_strict_rpc_reply(id, method) {
             Ok(Ok(result)) => Ok(result),
             Ok(Err(error))
-                if method != "initialize"
+                if method == "thread/queue/list"
                     && error["code"].as_i64() == Some(-32601)
                     && error["message"].is_string() =>
             {

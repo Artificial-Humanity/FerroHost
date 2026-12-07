@@ -1340,6 +1340,19 @@ fn exact_queue_idle_distinguishes_old_servers_and_missing_methods() {
 }
 
 #[test]
+fn exact_queue_idle_requires_both_native_thread_reads() {
+    let idle = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "idle", true);
+    let empty = json!({"result": {"data": []}});
+    let unsupported = json!({"error": {"code": -32601, "message": "method not found"}});
+    for replies in [vec![unsupported.clone()], vec![idle, empty, unsupported]] {
+        assert_eq!(
+            exact_queue_idle_probe(MIN_CODEX_QUEUE_RPC_VERSION, replies),
+            CodexExactQueueIdle::Unavailable,
+        );
+    }
+}
+
+#[test]
 fn exact_queue_idle_keeps_one_deadline_and_applies_socket_admission() {
     let dir = TempDir::new().unwrap();
     let (sock, server) = spawn(dir.path(), |c| {
