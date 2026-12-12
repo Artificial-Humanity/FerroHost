@@ -1197,6 +1197,7 @@ const CODEX_DESKTOP_QUEUE_INIT: &str = r#"{
     }
 }"#;
 
+const COMMENT_ONLY_USER_AGENT: &str = "(Linux/26.4.0 x86_64)";
 const EXACT_THREAD: &str = "exact-codex-thread";
 const EXACT_ROLLOUT: &str = "/isolated/codex/sessions/exact-rollout.jsonl";
 
@@ -1287,6 +1288,31 @@ fn exact_queue_idle_accepts_the_codex_desktop_initialize_fixture() {
         ),
         CodexExactQueueIdle::IdleEmpty,
     );
+}
+
+#[test]
+fn exact_queue_idle_stops_after_initialize_for_comment_only_user_agent() {
+    let dir = TempDir::new().unwrap();
+    let (sock, server) = spawn(dir.path(), |c| {
+        c.handshake();
+        assert_eq!(c.expect_json()["method"], "initialize");
+        c.send_text(
+            &json!({"id": 1, "result": {"userAgent": COMMENT_ONLY_USER_AGENT}}).to_string(),
+        );
+        c.drain_until_eof();
+    });
+
+    assert_eq!(
+        inspect_exact_queue_idle(
+            &sock,
+            EXACT_THREAD,
+            Path::new(EXACT_ROLLOUT),
+            SHORT,
+            allow_socket,
+        ),
+        CodexExactQueueIdle::Unavailable,
+    );
+    assert_eq!(methods(&server.join().unwrap()), ["initialize"]);
 }
 
 #[test]
@@ -1519,6 +1545,10 @@ fn extract_codex_server_version_handles_user_agent_and_fallback() {
         Some("0.167.0+build1")
     );
     assert_eq!(
+        extract_codex_server_version(&json!({"userAgent": "latched!#$%&'*+-.^_`|~123/0.172.0"})),
+        Some("0.172.0")
+    );
+    assert_eq!(
         extract_codex_server_version(&json!({"serverInfo": {"version": "0.167.0"}})),
         Some("0.167.0")
     );
@@ -1531,6 +1561,12 @@ fn extract_codex_server_version_handles_user_agent_and_fallback() {
         json!({"userAgent": "Codex Other/0.172.0 (Linux)"}),
         json!({"userAgent": "Codex Desktop/ 0.172.0 (Linux)"}),
         json!({"userAgent": "Codex Desktop (client/0.177.1)"}),
+        json!({"userAgent": "linux:x86_64/26.4.0"}),
+        json!({"userAgent": "códex/0.172.0"}),
+        json!({
+            "userAgent": COMMENT_ONLY_USER_AGENT,
+            "serverInfo": {"version": "0.172.0"},
+        }),
         json!({"userAgent": 42, "serverInfo": {"version": "0.167.0"}}),
     ] {
         assert_eq!(
@@ -1816,6 +1852,11 @@ fn inspect_thread_queues_fails_closed_to_unknown_never_zero() {
             json!({"serverInfo": {"version": format!("0.172.0+{}!", "a".repeat(64))}}),
             None,
             "malformed server version",
+        ),
+        (
+            json!({"userAgent": COMMENT_ONLY_USER_AGENT}),
+            None,
+            "missing server version",
         ),
         (
             json!({"codexHome": "/tmp/.codex"}),

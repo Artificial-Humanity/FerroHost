@@ -189,12 +189,15 @@ pub(crate) fn estimate_uuid_v7_age_secs(id: &str, now_ms: u64) -> Option<u64> {
 /// `userAgent` is absent, from `serverInfo.version`.
 ///
 /// The first `initialize` can latch the originator for the daemon's lifetime, including
-/// the literal `Codex Desktop` product name. The trailing client comment is per-connection.
+/// the literal `Codex Desktop` product name. Other product names must be HTTP tokens.
 fn extract_codex_server_version(init_result: &Value) -> Option<&str> {
     if let Some(ua_val) = init_result.get("userAgent") {
         let (product, version_and_suffix) = ua_val.as_str()?.trim_start().split_once('/')?;
         if product.is_empty()
-            || (product != "Codex Desktop" && product.contains(char::is_whitespace))
+            || (product != "Codex Desktop"
+                && !product
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)))
         {
             return None;
         }
