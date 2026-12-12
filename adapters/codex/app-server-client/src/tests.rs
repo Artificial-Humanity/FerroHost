@@ -1186,6 +1186,18 @@ fn queue_init_reply(id: i64, version: &str) -> String {
     .to_string()
 }
 
+// Sanitized initialize reply from the managed 0.172.0 daemon.
+const CODEX_DESKTOP_QUEUE_INIT: &str = r#"{
+    "id": 1,
+    "result": {
+        "userAgent": "Codex Desktop/0.172.0 (Ubuntu 26.4.0; x86_64) dumb (ferroloop; 0.1.0)",
+        "codexHome": "/tmp/mock-codex",
+        "platformFamily": "unix",
+        "platformOs": "linux"
+    }
+}"#;
+
+const COMMENT_ONLY_USER_AGENT: &str = "(Linux/26.4.0 x86_64)";
 const EXACT_THREAD: &str = "exact-codex-thread";
 const EXACT_ROLLOUT: &str = "/isolated/codex/sessions/exact-rollout.jsonl";
 
@@ -1199,14 +1211,20 @@ fn exact_thread_reply(id: &str, path: &str, status: &str, can_accept_input: bool
 }
 
 fn exact_queue_idle_probe(version: &str, replies: Vec<Value>) -> CodexExactQueueIdle {
+    exact_queue_idle_probe_with_init(queue_init_reply(1, version), replies)
+}
+
+fn exact_queue_idle_probe_with_init(
+    init_reply: String,
+    replies: Vec<Value>,
+) -> CodexExactQueueIdle {
     let dir = TempDir::new().unwrap();
-    let version = version.to_owned();
     let (sock, server) = spawn(dir.path(), move |c| {
         c.handshake();
         let init = c.expect_json();
         assert_eq!(init["method"], "initialize");
         assert_eq!(init["params"]["capabilities"]["experimentalApi"], true);
-        c.send_text(&queue_init_reply(1, &version));
+        c.send_text(&init_reply);
         assert_eq!(
             c.expect_json(),
             json!({"method": "initialized", "params": {}})
@@ -1254,6 +1272,47 @@ fn exact_queue_idle_checks_the_exact_thread_on_both_sides_of_the_empty_page() {
             CodexExactQueueIdle::IdleEmpty,
         );
     }
+}
+
+#[test]
+fn exact_queue_idle_accepts_the_codex_desktop_initialize_fixture() {
+    let idle = exact_thread_reply(EXACT_THREAD, EXACT_ROLLOUT, "idle", true);
+    assert_eq!(
+        exact_queue_idle_probe_with_init(
+            CODEX_DESKTOP_QUEUE_INIT.to_owned(),
+            vec![
+                idle.clone(),
+                json!({"result": {"data": [], "nextCursor": null}}),
+                idle,
+            ],
+        ),
+        CodexExactQueueIdle::IdleEmpty,
+    );
+}
+
+#[test]
+fn exact_queue_idle_stops_after_initialize_for_comment_only_user_agent() {
+    let dir = TempDir::new().unwrap();
+    let (sock, server) = spawn(dir.path(), |c| {
+        c.handshake();
+        assert_eq!(c.expect_json()["method"], "initialize");
+        c.send_text(
+            &json!({"id": 1, "result": {"userAgent": COMMENT_ONLY_USER_AGENT}}).to_string(),
+        );
+        c.drain_until_eof();
+    });
+
+    assert_eq!(
+        inspect_exact_queue_idle(
+            &sock,
+            EXACT_THREAD,
+            Path::new(EXACT_ROLLOUT),
+            SHORT,
+            allow_socket,
+        ),
+        CodexExactQueueIdle::Unavailable,
+    );
+    assert_eq!(methods(&server.join().unwrap()), ["initialize"]);
 }
 
 #[test]
@@ -1486,6 +1545,10 @@ fn extract_codex_server_version_handles_user_agent_and_fallback() {
         Some("0.167.0+build1")
     );
     assert_eq!(
+        extract_codex_server_version(&json!({"userAgent": "latched!#$%&'*+-.^_`|~123/0.172.0"})),
+        Some("0.172.0")
+    );
+    assert_eq!(
         extract_codex_server_version(&json!({"serverInfo": {"version": "0.167.0"}})),
         Some("0.167.0")
     );
@@ -1495,6 +1558,15 @@ fn extract_codex_server_version_handles_user_agent_and_fallback() {
         json!({"userAgent": "ferroloop"}),
         json!({"userAgent": "ferroloop/"}),
         json!({"userAgent": "/0.167.0"}),
+        json!({"userAgent": "Codex Other/0.172.0 (Linux)"}),
+        json!({"userAgent": "Codex Desktop/ 0.172.0 (Linux)"}),
+        json!({"userAgent": "Codex Desktop (client/0.177.1)"}),
+        json!({"userAgent": "linux:x86_64/26.4.0"}),
+        json!({"userAgent": "códex/0.172.0"}),
+        json!({
+            "userAgent": COMMENT_ONLY_USER_AGENT,
+            "serverInfo": {"version": "0.172.0"},
+        }),
         json!({"userAgent": 42, "serverInfo": {"version": "0.167.0"}}),
     ] {
         assert_eq!(
@@ -1645,12 +1717,19 @@ fn inspect_thread_queues_known_exact_bounded_uuidv7_non_uuid_and_empty_in_one_se
 
 #[test]
 fn inspect_thread_queues_probes_supported_versions() {
-    for version in ["0.172.0", "0.167.0+build1", "0.173.0-beta.1", "0.1000.0"] {
+    for (version, init_reply) in [
+        ("0.172.0", CODEX_DESKTOP_QUEUE_INIT.to_owned()),
+        ("0.167.0+build1", queue_init_reply(1, "0.167.0+build1")),
+        ("0.173.0-beta.1", queue_init_reply(1, "0.173.0-beta.1")),
+        ("0.1000.0", queue_init_reply(1, "0.1000.0")),
+    ] {
         let dir = TempDir::new().unwrap();
         let (sock, server) = spawn(dir.path(), move |c| {
             c.handshake();
-            assert_eq!(c.expect_json()["method"], "initialize");
-            c.send_text(&queue_init_reply(1, version));
+            let init = c.expect_json();
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(init["params"]["capabilities"]["experimentalApi"], true);
+            c.send_text(&init_reply);
             assert_eq!(c.expect_json()["method"], "initialized");
             assert_eq!(
                 c.expect_json(),
@@ -1750,6 +1829,16 @@ fn inspect_thread_queues_fails_closed_to_unknown_never_zero() {
             "below the minimum",
         ),
         (
+            json!({"userAgent": "Codex Desktop/0.166.0 (Linux) (client; 0.177.1)"}),
+            Some("0.166.0"),
+            "below the minimum",
+        ),
+        (
+            json!({"userAgent": "Codex Desktop/invalid (Linux) (client; 0.177.1)"}),
+            None,
+            "malformed server version",
+        ),
+        (
             json!({"userAgent": "codex-tui/0.167.0-beta.1 (Linux)"}),
             Some("0.167.0-beta.1"),
             "below the minimum",
@@ -1763,6 +1852,11 @@ fn inspect_thread_queues_fails_closed_to_unknown_never_zero() {
             json!({"serverInfo": {"version": format!("0.172.0+{}!", "a".repeat(64))}}),
             None,
             "malformed server version",
+        ),
+        (
+            json!({"userAgent": COMMENT_ONLY_USER_AGENT}),
+            None,
+            "missing server version",
         ),
         (
             json!({"codexHome": "/tmp/.codex"}),
