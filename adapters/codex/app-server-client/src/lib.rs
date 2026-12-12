@@ -185,23 +185,21 @@ pub(crate) fn estimate_uuid_v7_age_secs(id: &str, now_ms: u64) -> Option<u64> {
     }
 }
 
-/// Extract the Codex server semver from `InitializeResponse` (`userAgent` product token
-/// `<originator>/<version> ...` or fallback `serverInfo.version`).
+/// Extract the Codex server version from the leading `userAgent` product or, when
+/// `userAgent` is absent, from `serverInfo.version`.
 ///
-/// Note on `codex-cli 0.167.0` `app-server`: the first `initialize` RPC in an `app-server`
-/// process lifetime latches the `<originator>` prefix of `userAgent` (while the trailing
-/// `(<clientInfo.name>; <clientInfo.version>)` suffix is per-connection). Parsing after `/` in
-/// the first whitespace-delimited token handles any latched originator (`codex-tui`,
-/// `codex_cli_rs`, `ferroloop`, etc.).
+/// The first `initialize` can latch the originator for the daemon's lifetime, including
+/// the literal `Codex Desktop` product name. The trailing client comment is per-connection.
 fn extract_codex_server_version(init_result: &Value) -> Option<&str> {
     if let Some(ua_val) = init_result.get("userAgent") {
-        let ua = ua_val.as_str()?;
-        let first_token = ua.split_whitespace().next()?;
-        let (product, version) = first_token.split_once('/')?;
-        if product.is_empty() || version.contains('/') {
+        let (product, version_and_suffix) = ua_val.as_str()?.trim_start().split_once('/')?;
+        if product.is_empty()
+            || (product != "Codex Desktop" && product.contains(char::is_whitespace))
+        {
             return None;
         }
-        return (!version.is_empty()).then_some(version);
+        let version = version_and_suffix.split(char::is_whitespace).next()?;
+        return (!version.is_empty() && !version.contains('/')).then_some(version);
     }
     init_result
         .get("serverInfo")
